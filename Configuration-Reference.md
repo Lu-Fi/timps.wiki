@@ -125,7 +125,7 @@ on a running capture channel).
 | `audio.spk_volume` | int | 80 | 0–100 | **Live** (only if `USE_PLAY` or `USE_BACKCHANNEL` compiled in) | Speaker (`IMP_AO`) output volume — applies to whichever producer (backchannel/play queue) currently holds the AO device, and persists as the default for the next one. |
 | `audio.spk_gain` | int | 25 | 0–100 | **Live** (same gate as `spk_volume`) | Speaker output gain. |
 | `audio.enabled` | bool | 1 | 0/1 | Restart-only | Master audio capture enable. |
-| `audio.codec` | enum | `aac` | `aac`\|`pcmu`\|`pcma`\|`none` (aliases `g711u`/`ulaw`→pcmu, `g711a`/`alaw`→pcma, `off`→none) | Restart-only | Audio codec. AAC needs `USE_FAAC`; falls back to AAC at parse time for any unrecognized token. |
+| `audio.codec` | enum | `aac` | `aac`\|`pcmu`\|`pcma`\|`opus`\|`none` (aliases `g711u`/`ulaw`→pcmu, `g711a`/`alaw`→pcma, `off`→none) | Restart-only | Audio codec. AAC needs `USE_FAAC`; `opus` needs `USE_STREAM_OPUS` (RTSP-only, RFC 7587 — see [Audio](Audio.md)/[Streaming Protocols](Streaming-Protocols.md)) and is only an accepted token on such a build. Falls back to AAC at parse time for any unrecognized token. |
 | `audio.samplerate` | int | 16000 | unclamped | Restart-only | Capture sample rate in Hz. G.711 is pinned to 8000 Hz regardless of this value (see [Audio](Audio.md)). |
 | `audio.channels` | int | 1 | 1–2 | Restart-only | 1 = mono (native). 2 = "simulated stereo" — the mono mic duplicated to L=R, AAC only. |
 | `audio.bitrate` | int | 32 | 8–320 (kbps) | Restart-only | AAC encode bitrate. |
@@ -210,6 +210,17 @@ File-only. See [HTTP /control API Reference](HTTP-Control-API.md) and
 | `http.tls_cert` (alias `cert`) | string | `/etc/ssl/certs/httpd.crt` | — | File-only | PEM certificate (shared with RTSPS). |
 | `http.tls_key` (alias `key`) | string | `/etc/ssl/private/httpd.key` | — | File-only | PEM private key (shared with RTSPS). |
 
+> **Security — empty credentials expose the media (by design).** While both
+> `http.user` and `rtsp.user` are empty (the shipped default), the media
+> endpoints — the RTSP video/audio stream, `/snapshot.jpg`, `/stream.mjpeg`
+> and `/stream.mp4` — are reachable by **anyone on the network with no
+> authentication**. `/control` and `/events` are the exception: they stay
+> **loopback-only** (non-local requests get `403`) even with empty
+> credentials, so config/state is never exposed off-device without a token or
+> configured credentials. Set `rtsp.user`/`rtsp.pass` and/or
+> `http.user`/`http.pass` to require auth for the media too. See
+> [HTTP /control API Reference § Empty credentials](HTTP-Control-API.md#empty-credentials-the-shipped-default--media-is-open-control-is-not).
+
 ## `events.*` — Server-Sent-Events push stream
 
 File-only startup settings (`USE_CONTROL` builds).
@@ -228,10 +239,47 @@ overlay fields are documented separately below (`osd<S>.<N>.*`).
 | Key | Type | Default | Range | Live? | Description |
 | --- | --- | --- | --- | --- | --- |
 | `osd.enabled` | bool | 1 | 0/1 | Restart-only | Master OSD on/off switch, global across all streams. Settable via `/control` (`{"osd":{"enabled":...}}`) and persists, but the OSD groups are only ever built once at startup (`imp_osd_setup`), so the effect needs a restart. |
-| `osd.monitor_stream` | int | 0 | — | File-only | Which stream's measured fps feeds the `{fps}` placeholder. |
-| `osd.font_path` | string | `/usr/share/fonts/default.ttf` | — | File-only | Default TTF font for text items without a per-item `font_path` override. |
-| `osd.vars_file` | string | `/tmp/timps_osd.vars` | — | File-only | Custom placeholder source file. |
-| `osd.supersample` | int | 2 | 1–4 | File-only | TTF rasterizer anti-aliasing quality (samples per axis per pixel); cost scales ~quadratically, 2 is visually close to 4 at typical OSD sizes for roughly a quarter of the CPU cost. |
+| `osd.monitor_stream` | int | 0 | — | **Live** | Which stream's measured fps feeds the `{fps}` placeholder. Settable via `/control` (`{"osd":{"monitor_stream":...}}`); read directly off `g_cfg` on every OSD text refresh, so a POST applies on the next render, no restart needed. |
+| `osd.font_path` | string | `/usr/share/fonts/default.ttf` | — | Restart-only | Default TTF font for text items without a per-item `font_path` override. Settable via `/control`, same restart-required class as `osd.enabled`. |
+| `osd.vars_file` | string | `/tmp/timps_osd.vars` | — | Restart-only | Custom placeholder source file (see "Custom placeholders" below). Settable via `/control`, same restart-required class as `osd.enabled`. |
+| `osd.supersample` | int | 2 | 1–4 | Restart-only | TTF rasterizer anti-aliasing quality (samples per axis per pixel); cost scales ~quadratically, 2 is visually close to 4 at typical OSD sizes for roughly a quarter of the CPU cost. Settable via `/control`, same restart-required class as `osd.enabled`. |
+| `osd.hinting` | bool | 0 | 0/1 | Restart-only (only if `USE_OSD_HINTING` compiled in) | Opt-in lightweight geometric autohint for the TTF rasterizer. The rasterizer (`msttf.c`) does not execute the font's embedded TrueType hint bytecode (a real hint interpreter is real interpreter-writing work with a real correctness/security surface for an on-device, unsandboxed daemon); at small sizes (e.g. the substream OSD's default 12px) that shows up as visibly uneven stroke widths between glyphs. Enabling this snaps long, near-vertical/near-horizontal outline edges (typical letter stems/serifs) to the pixel grid before rasterizing, which measurably reduces that unevenness — it is a coarse heuristic, not real hinting, and does not preserve the font's authored hint intent. Off by default: existing installs render byte-for-byte identical OSD bitmaps unless this is explicitly enabled. Verified against the shipped UbuntuMono Regular (`/usr/share/fonts/default.ttf`); untested against other TTF files if a user swaps `osd.font_path`. Also gated at COMPILE time by `USE_OSD_HINTING` (`BR2_PACKAGE_TIMPS_OSD_HINTING` in the buildroot package, off by default — measured ~2.1KB smaller `.text` on T31/GCC 16.1.0/-Os when left off): on a build without it, setting this key is accepted but has no effect. Settable via `/control`, same restart-required class as `osd.enabled`. |
+
+### Custom placeholders (show any value you want in the OSD)
+
+Any `{name}` token in an OSD `text` template that isn't one of the built-in
+placeholders (`hostname`, `ip`, `mac`, `fps`, `fpsN`, `uptime`, `net`/`tx`,
+`cpu`, `mem`, `clients`) is looked up in `osd.vars_file` instead - a plain
+`key = value` text file, one entry per line. This lets an external script
+drive OSD content with no timps code changes at all: temperature readings,
+a doorbell state, whatever.
+
+1. Pick a name and use it in the OSD text, e.g. `osd0.4.text = Temp: {room_temp}C`.
+2. From any script/cron job with filesystem access, write matching lines to
+   the configured `vars_file` (default `/tmp/timps_osd.vars`):
+   ```
+   room_temp = 21.5
+   doorbell = idle
+   ```
+3. timps re-reads the file on every OSD refresh tick (~1x/s) - no signal or
+   restart needed. There's no locking, so writing in-place (e.g. `echo ... >
+   file`, which truncates then writes) has a small window where a concurrent
+   read can land mid-write: either an empty file (blank placeholder for that
+   tick) or a partially-written value line (a truncated-but-not-garbage value
+   for that tick, e.g. `21` instead of `21.5`) - never a crash or memory
+   issue, since reads are line-bounded, just a possible one-tick display
+   glitch that self-corrects on the next read. Avoid it entirely with an
+   atomic replace: write the new content to a temp file in the same
+   directory, then `rename()`/`mv` it onto the target path - `rename()` is
+   atomic on Linux, so timps always sees either the complete old file or the
+   complete new one, never a partial write.
+
+Limits: each resolved value is capped at 127 bytes, and the whole expanded
+`text` string (all placeholders combined, before `strftime()` substitution)
+at 511 bytes - long enough for typical single-line status text, not a
+replacement for a full custom rendering pipeline. Unmatched names (typo, or
+the vars_file doesn't exist yet) resolve to an empty string rather than an
+error, so a missing file just shows blank text for that placeholder.
 
 ## `osd<S>.<N>.*` — per-stream OSD overlay items
 
@@ -246,8 +294,8 @@ Default layout: item 0 = timestamp (top-left), item 1 = `{hostname}`
 | Key | Type | Default | Range | Live? | Description |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | bool | item 0–3: `1`, items 4–7: `0` | 0/1 | **Restart-only** | Enabling an item that started disabled has no IMP region to attach to — only takes effect on restart. Disabling a running item also only persists (no live hide). |
-| `type` | enum | `text` (item 3: `logo`) | `text`\|`logo` | File-only | Overlay type. Not settable via `/control` at all. |
-| `text` | string(128) | per-item (see layout above) | — | **Live** (if the item had a region at startup) | Text template: literal text, `{placeholder}` tokens (`{hostname} {ip} {mac} {fps} {uptime} {net} {cpu} {mem} {clients}`), and `strftime()` codes. |
+| `type` | enum | `text` (item 3: `logo`) | `text`\|`logo` | **Restart-only** | Overlay type. Settable via `/control` and persists, but `imp_osd_apply()`'s live re-render dispatch is fixed at region-creation time (`rg->is_text`), so switching an existing item between text and logo needs a restart to actually change what's drawn (same restart-required reasoning as `enabled`). |
+| `text` | string(128) | per-item (see layout above) | — | **Live** (if the item had a region at startup) | Text template: literal text, `{placeholder}` tokens (`{hostname} {ip} {mac} {fps} {uptime} {net} {cpu} {mem} {clients}`), and `strftime()` codes. Posting `""` clears it (a deliberate exception to the usual "empty value refused" rule — see [HTTP /control API Reference](HTTP-Control-API.md#response-body-and-status-codes)); `null`/missing stays refused, since some clients post `null` for fields they merely didn't intend to touch. |
 | `logo` (alias `logo_path`) | string(128) | `/usr/share/images/thingino_100x30.bgra` (item 3) | — | File-only | Raw BGRA logo file path. |
 | `logo_w` (alias `logo_width`) | int | 100 (item 3) | 0–4096 | File-only | Logo width in px. |
 | `logo_h` (alias `logo_height`) | int | 30 (item 3) | 0–4096 | File-only | Logo height in px. |
@@ -281,11 +329,14 @@ otherwise the value persists but has no visible effect until restart.
 
 ## `motion.*` — motion detection
 
-See [Motion Detection](Motion-Detection.md) for the full grid model. Only
-`enabled`/`sensitivity`/`cols`/`rows`/`monitor_stream` are POST-able; the
-rest are config-file-only (the running IVS thread does read them, but
-there is no live-update path, so a change needs a restart to take
-effect).
+See [Motion Detection](Motion-Detection.md) for the full grid model.
+`enabled`/`sensitivity`/`cols`/`rows`/`monitor_stream` are POST-able and
+**Live**; `hold_ms`/`skip_frames` are also POST-able (persist + echo)
+but **Restart-only** — they feed the IVS grid/hold logic only at
+create/resync time, so a POST takes effect at the next
+enabled/cols/rows/monitor_stream-triggered resync or daemon restart, not
+immediately. `cooldown_ms`/`on_motion` stay config-file-only by design
+(see below).
 
 | Key | Type | Default | Range | Live? | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -295,8 +346,8 @@ effect).
 | `motion.cols` | int | 5 (or 2/1 on SDKs with a smaller ROI budget) | ≥1, `cols*rows` clamped to `MOTION_CELL_LIMIT` | **Live** | Grid columns. Setting one axis clamps against the *current* value of the other, never the reverse, so re-applying the same pair is idempotent. |
 | `motion.rows` | int | 5 (or 2/1) | ≥1, same clamp | **Live** | Grid rows. |
 | `motion.cooldown_ms` | int | 5000 | 250–`INT_MAX` (floor enforced) | File-only | Minimum gap between `on_motion` hook executions. |
-| `motion.hold_ms` | int | 800 | 0–`INT_MAX` | File-only | How long a cell reports "active" after its last hit, so an async `/events`/`/control` reader reliably observes single-frame motion instead of racing IVS's own immediate clear. `0` = no hold. |
-| `motion.skip_frames` | int | 5 | 1–`INT_MAX` | File-only | `IMP_IVS_MoveParam.skipFrameCnt` — analyze every Nth frame. Higher = cheaper/higher latency. |
+| `motion.hold_ms` | int | 800 | 0–`INT_MAX` | Restart-only | How long a cell reports "active" after its last hit, so an async `/events`/`/control` reader reliably observes single-frame motion instead of racing IVS's own immediate clear. `0` = no hold. Settable via `/control`; persists and applies at the next grid create/resync (or restart), not immediately. |
+| `motion.skip_frames` | int | 5 | 1–`INT_MAX` | Restart-only | `IMP_IVS_MoveParam.skipFrameCnt` — analyze every Nth frame. Higher = cheaper/higher latency. Settable via `/control`; persists and applies at the next grid create/resync (or restart), not immediately. |
 | `motion.on_motion` | string(128) | `""` | — | File-only, **not GET-readable either** | Program to `fork()`+`execlp()` on motion (no shell, no arguments). `""` = disabled. Receives `MOTION_COLS`/`MOTION_ROWS`/`MOTION_CELLS`/`MOTION_TIME` via the environment — see [Motion Detection](Motion-Detection.md). |
 | `motion.roi_x`/`roi_y`/`roi_w`/`roi_h` | int | 0 | — | File-only, **deprecated** | Legacy single-ROI keys, still parsed for old configs but **ignored** — the grid replaced them. Setting a non-zero value logs a one-time warning. |
 
@@ -315,7 +366,7 @@ within its ~300 ms poll cycle without a restart.
 | `record.name` | string(96) | `%Y%m%d/%H/%Y%m%dT%H%M%S` | `strftime` template | **Live (next cycle)** | Path template under `<dir>/<hostname>/records/`. |
 | `record.segment_s` (alias `segment`) | int | 60 | 0–86400 | **Live (next cycle)** | Max segment length in seconds; rotation only happens at a video keyframe. `0` = single file, no rotation. |
 | `record.pre_roll_s` (alias `pre_roll`) | int | 3 | 0–60 | **Live (next cycle)** | Motion mode: seconds of buffered video kept before the trigger (ring buffer). |
-| `record.post_roll_s` (alias `post_roll`) | int | 10 | 0–300 | **Live (next cycle)** | Motion mode: keep recording this long after the last motion event. |
+| `record.post_roll_s` (alias `post_roll`) | int | 10 | 1–300 | **Live (next cycle)** | Motion mode: keep recording this long after the last motion event. |
 | `record.min_free_mb` | int | 200 | 0–1048576 | **Live (next cycle)** | Prune oldest segments until at least this much free space remains. |
 | `record.audio` | bool | 1 | 0/1 | **Live (next cycle)** | Mux AAC audio into the recording when available (G.711 cannot be muxed into fMP4). |
 
@@ -340,32 +391,55 @@ running thread re-reads these live.
 
 ## `daynight.*` — automatic day/night
 
-See [Day/Night](Day-Night.md) for the full decision logic, the three
-`mode` values, and the ISP running-mode latch fix. Note `switch_cmd` and
-`isp_path` are **not GET-readable** even though they are settable via the
-config file.
+See [Day/Night](Day-Night.md) for the full decision logic. The short version:
+the metric is the **exposure index** (`total_gain × integration_time /
+max_integration_time`, higher = darker — equal to `total_gain` in a dark scene
+and far below it in a bright one); day→night is a direct measurement on the
+honest day pipeline, night→day only ever happens via a **probe**; and the
+calendar, when configured, schedules probes rather than deciding anything.
+
+`switch_cmd`, `isp_path`, `trace_path` and `state_path` are **not
+GET-readable** even though they are settable via the config file — each names
+a path or program the daemon acts on as root.
+
+**Renamed 2026-08-17:** `total_gain_day_threshold` → `day_gain` and
+`total_gain_night_threshold` → `night_gain`. The old names still work as
+aliases and the units and calibration are unchanged.
+**Removed 2026-08-17** (parsed, ignored, warned about once):
+`day_gain_pct`, `baseline_delay_s`, `boot_settle_max_s`, `boot_stable_pct`,
+`night_reconfirm_s`, `probe_max_skip_s`, `threshold_low`, `threshold_high`,
+`hysteresis`.
 
 | Key | Type | Default | Range | Live? | Description |
 | --- | --- | --- | --- | --- | --- |
 | `daynight.enabled` | bool | 1 | 0/1 | **Live** | Auto-detection on/off; `0` = manual (thread still samples but forces nothing). |
-| `daynight.mode` | enum | `sensor` | `sensor`\|`time`\|`sun` | **Live** | Decision source — see [Day/Night](Day-Night.md#override-modes-time--sun). |
-| `daynight.time_night_start` | string(6) | `""` | `"HH:MM"` | **Live** | `time` mode: local time to switch to night. |
-| `daynight.time_day_start` | string(6) | `""` | `"HH:MM"` | **Live** | `time` mode: local time to switch to day. |
-| `daynight.sun_latitude` | float | 0.0 | -90–90 | **Live** | `sun` mode: latitude, degrees. |
-| `daynight.sun_longitude` | float | 0.0 | -180–180 | **Live** | `sun` mode: longitude, degrees. |
-| `daynight.sun_sunrise_offset_min` | int | 0 | -1440–1440 | **Live** | Minutes added to computed sunrise before switching to day. |
-| `daynight.sun_sunset_offset_min` | int | 0 | -1440–1440 | **Live** | Minutes added to computed sunset before switching to night. |
-| `daynight.total_gain_day_threshold` | float | 300 | 1–1,000,000 | **Live** | `sensor` mode: in night, switch to day when ISP total gain drops below this. |
-| `daynight.total_gain_night_threshold` | float | 3000 | 1–1,000,000 | **Live** | `sensor` mode: in day, switch to night when gain rises above this. |
-| `daynight.day_gain_pct` | int | 60 | 0–100 | **Live** | Adaptive night→day trigger as a percentage of the sampled night baseline gain (`0` disables, falls back to the fixed threshold). |
-| `daynight.baseline_delay_s` | int | 30 | 0–3600 | **Live** | Seconds into night before the adaptive baseline gain is sampled (lets IR LEDs settle). |
-| `daynight.threshold_low` | float | 25.0 | 0–100 (%) | File-only | Brightness-fallback: below this in day → night (used only when no gain field is readable). |
-| `daynight.threshold_high` | float | 75.0 | 0–100 (%) | File-only | Brightness-fallback: above this in night → day. |
-| `daynight.hysteresis` | float | 0.1 | 0–1 | File-only | Fraction of the low–high band used for the very first (unknown-state) brightness-fallback decision. |
-| `daynight.interval_ms` | int | 500 | 100–60000 | File-only | Sample interval. |
-| `daynight.transition_s` | int | 5 | 0–3600 | File-only | Minimum dwell time between switches. |
+| `daynight.mode` | enum | `auto` | `auto`\|`schedule` | **Live** | `auto` = the sensor automaton (calendar optional). `schedule` = the calendar decides outright, no sensor and no probes. The pre-2026-08-17 tokens still parse: `sensor`→`auto`, `time`/`sun`→`schedule`. |
+| `daynight.time_night_start` | string(6) | `""` | `"HH:MM"` | **Live** | Calendar: local time night begins. Set together with `time_day_start`; takes precedence over the sun calendar. |
+| `daynight.time_day_start` | string(6) | `""` | `"HH:MM"` | **Live** | Calendar: local time day begins. |
+| `daynight.sun_latitude` | float | 0.0 | -90–90 | **Live** | Sun calendar: latitude. Used when no time window is set and either coordinate is non-zero. |
+| `daynight.sun_longitude` | float | 0.0 | -180–180 | **Live** | Sun calendar: longitude. |
+| `daynight.sun_sunrise_offset_min` | int | 0 | -1440–1440 | **Live** | Minutes added to computed sunrise. |
+| `daynight.sun_sunset_offset_min` | int | 0 | -1440–1440 | **Live** | Minutes added to computed sunset. |
+| `daynight.day_gain` | float | 768 | 1–1,000,000 | **Live** | Exposure index below which the **day pipeline** confirms day. 768 = 3× gain: "day is confirmed when the day pipeline can hold the scene at ≤3×". Alias: `total_gain_day_threshold`. |
+| `daynight.night_gain` | float | 4096 | 1–1,000,000 | **Live** | Exposure index above which day ends. 4096 = 16×, "colour is hopeless". Alias: `total_gain_night_threshold`. |
+| `daynight.day_confirm_s` | int | 30 | 1–3600 | **Live** | How long the index must stay above `night_gain` before day→night. |
+| `daynight.probe_min_gap_s` | int | 600 | 60–86400 | **Live** | Minimum seconds between probes. **This is the only thing rationing the audible IR-cut click**, so the worst-case click rate is a property of the config rather than of interacting heuristics. |
+| `daynight.probe_jump_pct` | int | 50 | 1–99 | **Live** | Probe when the index falls below this percentage of the *night reference* (the level at which night was last proven). 50 = one full stop of new brightening. |
+| `daynight.probe_confirm_s` | int | 15 | 1–3600 | **Live** | …and stays there this long. Long enough to reject headlights, short enough that "light on → colour" is about `probe_confirm_s + probe_settle_s`. |
+| `daynight.probe_settle_s` | int | 8 | 1–600 | **Live** | AE settling on the day pipeline before the probe verdict is taken. One verdict, binary: below `day_gain` it sticks, otherwise it reverts immediately (bypassing `transition_s`). |
+| `daynight.ref_delay_s` | int | 30 | 0–3600 | **Live** | Wait after entering night before anchoring the night reference (IR LEDs settling). A floor — the anchor also waits for the reading to stop moving. |
+| `daynight.heartbeat_s` | int | 14400 (4h) | 300–604800 | **Live** | Probe interval while the scene is moving, independent of any reading. Deliberately flat, never doubling: this is the only bound on how long a wrong night can last. |
+| `daynight.heartbeat_max_s` | int | 43200 (12h) | 300–604800 | **Live** | Interval once the scene has demonstrably not moved since the last probe (nothing new to spend a click on) — and the hard ceiling on the deferral. Only applied while the spontaneous trigger can actually see. |
+| `daynight.boot_probe` | int | 1 | 0/1 | **Live** | `1` = one probe at boot when the persisted mode is night, turning a guess into a measurement. `0` = leave it to the first heartbeat. A persisted *day* never costs a click either way. |
+| `daynight.boot_settle_s` | int | 5 | 0–600 | **Live** | Minimum wait after thread start/re-enable before the first decision (also gated on the reading having settled). |
+| `daynight.learn` | int | 0 | 0/1 | **Live** | `1` = let the median of the last 8 confirmed-day minima raise `day_gain` when the configured value is unreachable for this scene, and persist it to `state_path`. It can only ever *raise* the threshold and is clamped below `night_gain/2`. With `0` the numbers are still collected and logged once a day. |
+| `daynight.interval_ms` | int | 2000 | 100–60000 | **Live** | Sample interval. 2 s, not the pre-2026-08-17 500 ms: the exposure index needs the `/proc` scrape every tick and no confirmation window is shorter than 8 s. |
+| `daynight.transition_s` | int | 5 | 0–3600 | **Live** | Minimum dwell between switches. A failed probe's revert bypasses it. |
+| `daynight.diagnose_thresholds` | int | 0 | 0/1 | **Live** | Warn once a day when no probe has ever confirmed day and the best day-pipeline reading is still clear of `day_gain`. |
 | `daynight.switch_cmd` | string(64) | `daynight` | — | File-only, not GET-readable | Board script run as `<cmd> day\|night` on a switch. |
-| `daynight.isp_path` | string(128) | `/proc/jz/isp/isp-m0` | — | File-only, not GET-readable | ISP exposure proc file for the brightness-fallback scrape. |
+| `daynight.isp_path` | string(128) | `/proc/jz/isp/isp-m0` | — | File-only, not GET-readable | ISP exposure proc file (gain **and** integration time). |
+| `daynight.trace_path` | string(128) | `""` | — | File-only, not GET-readable | Opt-in decision-trace CSV for the replay harness. **tmpfs only**; 1 MB cap, rotated once to `<path>.1`. |
+| `daynight.state_path` | string(128) | `/etc/timps-daynight.state` | — | File-only, not GET-readable | Where `learn=1` persists the learned day levels. Written only on change and at most hourly. |
 
 ## `general.*` — daemon-wide settings
 
@@ -375,7 +449,7 @@ File-only; no `/control` POST path.
 | --- | --- | --- | --- | --- | --- |
 | `general.loglevel` | int | `LOG_INFO` (2) | SDK log-level enum | File-only | Startup log verbosity (`-v` on the command line also forces debug). |
 | `general.imp_polling_timeout` | int | 500 | — | File-only | `IMP_Encoder_PollingStream` timeout, ms. |
-| `general.osd_pool_size` | int | 1024 | — | File-only | Max OSD pool size (bytes) reserved for small OSD regions. |
+| `general.osd_pool_size` | int | 1024 | — | File-only | Max OSD pool size (KB) reserved for small OSD regions. |
 | `general.syslog` | bool | on | 0/1 | File-only | Also mirror log output to syslog (`logread`). A side-effecting key: applied immediately at config-load time via `log_set_syslog()`, but not stored as a field, so it cannot be echoed back by any getter. |
 
 ## `sim.*` — host simulation backend
@@ -409,9 +483,9 @@ at the top of this page. `GET /control` groups this whole section under
 | `video<N>.bitrate` | int | 3000 / 512 | 16–50000 (kbps) | Restart-only | Target bitrate. |
 | `video<N>.rc_mode` (alias `mode`) | enum | `cbr` / `cbr` | `cbr`\|`vbr`\|`fixqp`\|`smart`\|`capped_vbr`\|`capped_quality` | Restart-only | Rate-control mode. |
 | `video<N>.gop` | int | 50 / 50 | 1–1000 | Restart-only | GOP length (I-frame interval). |
-| `video<N>.max_gop` | int | 60 / 60 | 1–1000 | Restart-only | Max GOP length. |
+| `video<N>.max_gop` | int | 60 / 60 | 1–1000 | Restart-only | **RESERVED / no effect** — parsed, clamped and persisted for compatibility but consumed by no HAL; the encoder's keyframe interval comes from `video<N>.gop`. Setting a non-zero value logs a one-shot warning. |
 | `video<N>.profile` | int | 2 / 2 | 0 (baseline) – 2 (high) | Restart-only | H.264/H.265 encode profile. |
-| `video<N>.qp` | int | 35 / 35 | 1–51 | Restart-only | Fixed/initial QP. |
+| `video<N>.qp` | int | 35 / 35 | 1–51 | Restart-only | **RESERVED / no effect** — parsed, clamped and persisted for compatibility but consumed by no HAL (no init/fixed-QP wiring; the pre-T31 attribute path is CBR-only). Use `video<N>.min_qp`/`max_qp` + `video<N>.rc_mode` for quality control. Setting a non-zero value logs a one-shot warning. |
 | `video<N>.min_qp` | int | 20 / 20 | 1–51 | Restart-only | Minimum QP. |
 | `video<N>.max_qp` | int | 45 / 45 | 1–51 | Restart-only | Maximum QP. |
 | `video<N>.rotation` | int | 0 / 0 | `0`\|`90`\|`270` (+`180` on T40/T41 only); legacy `1`/`2` accepted as raw `rotTo90` values | Restart-only, `USE_ROTATE` builds only | Image rotation — see [Platform & SDK Support](Platform-SDK-Support.md) and `docs/rotation.md`. Unsupported values on a given SoC are coerced to `0` with a warning. |
