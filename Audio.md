@@ -25,6 +25,56 @@ Configured under `audio.*` (see
 mono mic signal duplicated to L=R, AAC only — not a genuine stereo
 capture path (the hardware is mono).
 
+## WebRTC audio (`audio.codec2`)
+
+[WebRTC/WHEP](WebRTC.md) can only ever carry G.711 (no Opus, no AAC), but
+every fleet camera typically runs `audio.codec = aac` — needed because the
+HTTP fMP4/MSE preview is hard-coded AAC-only (`can_audio =
+(aactive && acodec==MS_AC_AAC)` in `src/mp4/httpd.c`). Before
+`audio.codec2` existed, a WebRTC session on an AAC camera always answered
+its audio m-section with port 0: no audio at all.
+
+`audio.codec2 = pcmu` (off by default, restart-only — see
+[Configuration Reference](Configuration-Reference.md#audio--capture-encode-speaker-defaults))
+arms a **second, independent** G.711µ encode of the same captured PCM,
+published on a second hub source (`HUB_AUDIO_SRC2`) alongside the
+unmodified primary (`HUB_AUDIO_SRC`). RTSP, HTTP fMP4, SRT and recording
+keep consuming the primary exactly as before — this key changes nothing
+about them, on or off.
+
+- **Consumer-gated, not "on means running"**: the second encode only
+  actually runs while at least one WebRTC session has subscribed to it
+  (`g_a2active`, set level-based from the hub's own subscriber count,
+  exactly the same mechanism `g_aactive` already used for the primary
+  source) — arming the feature (`audio.codec2 = pcmu` with nobody
+  connected) costs no measurable CPU. Skipped entirely when the primary
+  codec is already G.711 (redundant in that case — WebRTC then just uses
+  the primary source, unchanged from before this feature existed).
+- **16 kHz → 8 kHz**: G.711's RTP clock is fixed at 8000 Hz (RFC 3551), but
+  the mic is typically captured at 16 kHz (`audio.samplerate`). An 11-tap
+  Hamming-windowed-sinc halfband FIR (Q15, `a2_decim2()` in
+  `src/hal/hal_ingenic.c`) downsamples 2:1 before the µ-law encode — a
+  naive drop-every-other-sample would alias badly; the actual filter's
+  measured stopband rejection is roughly −15 dB at 5 kHz and −70 dB by
+  7 kHz. Any other capture rate than 8000/16000 (`ai_rate_enum()` only
+  accepts those two) disables the feature with a warning rather than
+  producing wrong-speed audio.
+- **Which source a WHEP session actually gets**: `webrtc_whep()` tries the
+  primary G.711 source first (so a camera whose `audio.codec` is already
+  `pcmu`/`pcma` behaves identically to before this feature existed), and
+  only falls back to the `codec2` source when the primary isn't G.711. See
+  [Audio negotiation](WebRTC.md#audio-negotiation) in the WebRTC page.
+- **Binary size / CPU cost**: `USE_WEBRTC` always includes this code
+  (there is no separate build flag — it is config-gated, not
+  compile-gated), adding **+4,108 bytes** to a stripped MIPS `timpsd`.
+  Measured under real RTSP+WHEP load: **+0.82 CPU percentage points**
+  while a WHEP session is actually consuming G.711 audio, and no
+  measurable cost (+0.09 pp, within run-to-run noise) while armed but
+  unsubscribed.
+- **`GET /control`'s `audio.codec2`** reports the *configured* value
+  (`"pcmu"`/`"none"`), exactly like the sibling `audio.codec` field —
+  not whether a session is currently actually consuming it.
+
 Live-applicable capture knobs (`audio.volume`, `gain`, `alc_gain`,
 `mute`) go straight to `IMP_AI_Set*` calls; `high_pass`/`agc`/`ns`/
 `agc_target_dbfs`/`agc_compression_db` are restart-only **by design**, not

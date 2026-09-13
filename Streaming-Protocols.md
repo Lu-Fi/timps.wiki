@@ -14,6 +14,7 @@ the code goes out of its way to get right.
 | MJPEG | 8880 (`/stream.mjpeg`, `/mjpeg`) | `multipart/x-mixed-replace` | MJPEG (piggyback or dedicated `jpeg.*` channel) | n/a | same as HTTP | same as HTTP |
 | Snapshot | 8880 (`/snapshot.jpg`) | single JPEG response | MJPEG | n/a | same as HTTP | same as HTTP |
 | SRT | 9000 | MPEG-TS over SRT, listener (default) or caller (`srt.mode`) | H.264/H.265 (PID `0x100`) | AAC only (PID `0x101`; video-only fallback for G.711) | `srt.streamid` (access) + `srt.passphrase` (AES) | SRT's own encryption |
+| WebRTC (WHEP) | 8880 signalling (`POST /webrtc/whep`), UDP media (`webrtc.port`, default ephemeral) | ICE-lite + SRTP over UDP | H.264 only | G.711 PCMU/PCMA only | same as HTTP for signalling | DTLS-SRTP always (media); signalling gated by `webrtc.enabled` |
 
 ## RTSP (`src/rtsp/rtsp.c` + `src/rtsp/rtp.c`)
 
@@ -243,15 +244,45 @@ Playing back a listener-mode camera:
 ffplay srt://<ip>:9000
 ```
 
+## WebRTC (WHEP) (`src/webrtc/`)
+
+Compiled only under `USE_WEBRTC` (off by default) and gated at runtime by
+`webrtc.enabled` (also off by default). A browser `POST`s an SDP offer to
+`/webrtc/whep` on the HTTP port; the camera answers as an **ICE-lite**
+peer (one host candidate, no STUN/TURN client, no candidate gathering of
+its own) and completes a DTLS handshake as the passive side, then sends
+H.264 — and, when available, G.711 audio — over hand-rolled SRTP
+(RFC 3711, `SRTP_AES128_CM_HMAC_SHA1_80`). `DELETE /webrtc/whep/<id>`
+tears a session down; up to 4 concurrent sessions, each with its own
+30 s setup and 30 s idle timeout.
+
+This is deliberately **not** a full WebRTC stack: no TURN relay (LAN/VPN
+only), no congestion control, no NACK/retransmission/FEC, no simulcast, no
+H.265, no IPv6. Same auth rules as the HTTP surface above
+(localhost/token/Basic/Digest); signalling itself is additionally gated by
+`webrtc.enabled`'s TLS tri-state, mirroring `audio.talk_ws`'s pattern (see
+[Audio](Audio.md#browser-push-to-talk-talk-use_bc_ws)) — a plaintext POST
+is refused with `426` wherever this HTTP port also has TLS configured,
+unless explicitly opted out.
+
+See **[WebRTC](WebRTC.md)** for the full architecture: the wire flow,
+ICE-lite/STUN details, the DTLS security invariants (why no cookie
+mechanism is needed, why peer-certificate verification is `OPTIONAL` not
+`NONE`), SRTP's per-SSRC rollover/replay handling, session lifecycle, the
+`webrtc.enabled` TLS-gating tri-state, Firefox interop, and the optional
+`audio.codec2` dual-encode that gives an AAC camera WebRTC audio (see
+[Audio](Audio.md#webrtc-audio-audiocodec2)) without touching RTSP/fMP4/SRT
+at all.
+
 ## Codec support summary
 
 | Codec | Where |
 | --- | --- |
 | **H.264** | Always available; the only option on platforms without a newer HEVC-capable encoder generation. |
-| **H.265 (HEVC)** | Available where the SoC/SDK's encoder supports it (`videoN.codec=h265`) — see [Platform & SDK Support](Platform-SDK-Support.md). Carried over RTSP, HTTP fMP4, and SRT; **not** over MJPEG/snapshot (those are always JPEG). |
-| **AAC** | Needs `USE_FAAC` (software encode via libfaac). The only audio codec HTTP fMP4 and SRT can carry. |
-| **G.711 (PCMU/PCMA)** | Pure-C, always available, no library dependency. RTSP-only for playback purposes — cannot be muxed into fMP4 or the SRT TS mux. |
-| **Opus** | Compile-time optional (`USE_STREAM_OPUS`, bare `libopus` encoder ~337 KB, off by default). Select with `audio.codec=opus`. RTSP/RTP only (RFC 7587), like G.711 — cannot be muxed into fMP4 or the SRT TS mux. Encoded at the capture rate (16 kHz default) but RTP-advertised as `opus/48000/2` per the RFC. See [Audio](Audio.md). |
+| **H.265 (HEVC)** | Available where the SoC/SDK's encoder supports it (`videoN.codec=h265`) — see [Platform & SDK Support](Platform-SDK-Support.md). Carried over RTSP, HTTP fMP4, and SRT; **not** over MJPEG/snapshot (those are always JPEG), **not** over WebRTC/WHEP (H.264 only). |
+| **AAC** | Needs `USE_FAAC` (software encode via libfaac). The only audio codec HTTP fMP4 and SRT can carry; **not** carried by WebRTC/WHEP (G.711 only). |
+| **G.711 (PCMU/PCMA)** | Pure-C, always available, no library dependency. RTSP and WebRTC/WHEP for playback — cannot be muxed into fMP4 or the SRT TS mux. See [Audio](Audio.md#webrtc-audio-audiocodec2) for the optional dual-encode (`audio.codec2`) that gives WHEP a G.711 track alongside an AAC-primary camera's unchanged RTSP/fMP4/SRT audio. |
+| **Opus** | Compile-time optional (`USE_STREAM_OPUS`, bare `libopus` encoder ~337 KB, off by default). Select with `audio.codec=opus`. RTSP/RTP only (RFC 7587), like G.711 — cannot be muxed into fMP4 or the SRT TS mux, and not carried by WebRTC/WHEP either. Encoded at the capture rate (16 kHz default) but RTP-advertised as `opus/48000/2` per the RFC. See [Audio](Audio.md). |
 
 See [Platform & SDK Support](Platform-SDK-Support.md) for which SoCs get
 which encoder/ISP capabilities, and `docs/rotation.md` for how rotation

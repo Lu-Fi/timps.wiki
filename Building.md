@@ -104,6 +104,7 @@ resulting binary is byte-identical to a build that never had the feature.
 | `USE_FAAC` | 0 (off) | Software AAC audio encoding via `libfaac` (`FAACLIB`, default static `-l:libfaac.a`). Needed for AAC on RTSP/browser preview; without it `audio.codec` should be `pcmu`/`pcma`. |
 | `USE_TLS` | 0 (off) | HTTPS (`http.https`) + RTSPS (`rtsp.tls`, port 322 by default) via mbedTLS (`src/tls.c`). Needs `-lmbedtls`/`-lmbedx509`/`-lmbedcrypto` available; auto-enabled by the thingino package build when `libmbedtls` is linked. |
 | `USE_SRT` | 0 (off) | MPEG-TS over SRT output (`src/srt.c`), needs `libsrt`. Serves either as a listener (`srt.mode=listener`, the default) or as a caller dialling `srt.host` (`srt.mode=caller`) — see [Streaming Protocols](Streaming-Protocols.md#srt-srcsrtc). Because SRT links C++ (`libstdc++`), the final link step switches from `gcc` to `g++` (`LINK_DRV`) when this is on. |
+| `USE_WEBRTC` | 0 (off) | Browser-facing `POST /webrtc/whep` signalling endpoint in front of a hand-rolled ICE-lite responder + DTLS-SRTP + RFC 3711 SRTP (`src/webrtc/`): H.264 video, optional G.711 audio. No new library — DTLS reuses the mbedTLS `USE_TLS` already links (a **separate** `MBEDTLS_SSL_TRANSPORT_DATAGRAM` config from `src/tls.c`'s stream one); STUN and SRTP are pure C written for this feature. Implies `USE_TLS=1` and `USE_CONTROL=1`. Gated at runtime by `webrtc.enabled` (default 0 — off even on a build that compiles it in). Adds **+28 KB** to a stripped binary; `USE_WEBRTC=0` reproduces the byte-identical pre-feature binary. See [WebRTC](WebRTC.md). |
 | `USE_ROTATE` | 0 (off) | Image rotation (`videoN.rotation = 0\|90\|270`, plus `180` on T40/T41). Off by default = zero `ROT_HAS_*` macros defined, so all rotation code compiles out. See [Platform & SDK Support](Platform-SDK-Support.md) and `docs/rotation.md`. |
 | `USE_SW_ROTATE` | 0 (off) | Opt-in **software** 90/270 rotation on T23 only (CPU NV12 transpose + unbound `IMP_Encoder_YuvEncode`; no hardware OSD/privacy on the rotated stream). Implies `USE_ROTATE=1`. Defines `-DMS_ENABLE_SW_ROTATE` (not `USE_SW_ROTATE` itself) in the actual compile. |
 | `USE_BACKCHANNEL` | 0 (off) | ONVIF-style two-way audio backchannel (client → camera speaker) via native `IMP_AO`. Pure-C G.711 decode built in; see [Audio](Audio.md). |
@@ -172,6 +173,7 @@ make                 # build the firmware, flash as usual
 | `BR2_PACKAGE_TIMPS_TIMELAPSE` | `USE_TIMELAPSE` | y |
 | `BR2_PACKAGE_TIMPS_TLS` | `USE_TLS` | y |
 | `BR2_PACKAGE_TIMPS_SRT` | `USE_SRT` | n |
+| `BR2_PACKAGE_TIMPS_WEBRTC` (depends on `TLS` + `CONTROL`, `select`s `BR2_PACKAGE_MBEDTLS_DTLS_SRTP`) | `USE_WEBRTC` | n |
 | `BR2_PACKAGE_TIMPS_ROTATE` | `USE_ROTATE` | n |
 | `BR2_PACKAGE_TIMPS_SW_ROTATE` (depends on `ROTATE`) | `USE_SW_ROTATE` | n |
 | `BR2_PACKAGE_TIMPS_BACKCHANNEL` | `USE_BACKCHANNEL` | n |
@@ -186,6 +188,20 @@ reachable from menuconfig. For a one-off debug build, pass `TIMPS_TRACE=1`
 as a plain make-variable override on the firmware build invocation
 (`make ... TIMPS_TRACE=1 rebuild-timps`); unset, the package builds
 `USE_TRACE=0` like every other build.
+
+**Newly enabling `BR2_PACKAGE_TIMPS_WEBRTC` on an existing output
+directory needs more than a `timps` rebuild.** Its `select
+BR2_PACKAGE_MBEDTLS_DTLS_SRTP` changes mbedTLS's *own* build config
+(`mbedtls_config.h`), so every package that already has mbedTLS staged in
+its own per-package sysroot (buildroot's `PER_PACKAGE_DIRECTORIES`) is
+holding a stale copy of that header — a plain `timps-dirclean
+timps-rebuild` alone still links `timps` against the old config, and every
+*other* package that itself links mbedTLS keeps its own stale copy too
+regardless. In practice this means `mbedtls`, `mbedtls-certgen`,
+`libcurl`, and every `thingino-*` package that links mbedTLS (`agent`,
+`ha`, `libcurl`, `mosquitto-20x`, `motors`, `onvif`, `pkg`, `uhttpd`,
+`ustream-ssl`) all need `<pkg>-dirclean <pkg>-rebuild` too before trusting
+the result — not just `timps` itself.
 
 The package also exposes an **"Audio backchannel preset"** choice that
 bundles the interdependent audio options for convenience:
