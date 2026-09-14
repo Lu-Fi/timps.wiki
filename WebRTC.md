@@ -333,6 +333,47 @@ practical workaround is pointing `webrtc.channel` (below) at an existing
 lower-profile substream (`video1`, if configured `profile=baseline` /
 similarly conservative settings) rather than the main stream.
 
+## Client format selection: browser support & persistence
+
+`package/timps/files/www/preview.html`'s `#ms-latency` select offers five
+delivery formats — buffered fMP4/MSE (0/0.5/1.5/3s margin), the WebCodecs
+real-time canvas player, and WHEP — and remembers whichever one a viewer
+actually picks, per camera and per browser.
+
+**Browser support**, as actually gated in the page's own capability checks
+(not every combination has been hardware-verified against this daemon —
+the table says what the *code* checks for, and separately what's been
+*confirmed working live* this project):
+
+| Format | Requires | Chrome/Edge | Firefox | Safari |
+| --- | --- | --- | --- | --- |
+| Buffered fMP4 (MSE) | `MediaSource` (or iOS's `ManagedMediaSource`) | confirmed working | confirmed working | expected to work, not separately verified |
+| Real-time (WebCodecs) | `window.VideoDecoder` + `EncodedVideoChunk` — Chrome/Edge 94+, Safari 16.4+, Firefox 130+ | confirmed working | option offered if the API exists; untested against this daemon's output | option offered if the API exists; untested against this daemon's output |
+| WebRTC (WHEP) | `window.RTCPeerConnection` | confirmed working (decodes from the in-band SPS regardless of SDP profile) | option stays selectable, but the daemon's H.264 stream needs a **profile-matched substream** — see [Firefox interop](#firefox-interop) | untested against this daemon; no confirmed report either way |
+
+**Persistence** (`localStorage["ms.latency"]`, not `sessionStorage` — survives
+closing the browser): once a viewer picks anything, that choice is what
+loads next time, for that camera, in that browser. If the choice becomes
+unavailable (`refreshRtOption()`/`refreshWhepOption()` finding it disabled
+on a later visit), the page falls back to buffered fMP4, shows a toast
+explaining why (`showAlert`, 12s), and overwrites the stored preference —
+a stale `rt`/`whep` choice self-heals rather than silently retrying forever.
+
+**First-visit default** (no stored preference at all, for this
+camera+browser pair): the page prefers WHEP over the compiled-in 1.5s
+buffered default, but only when both hold:
+- the browser is Chromium-family (`Chrome/` or `Edg/` in the UA, not
+  Firefox) — the one case confirmed to just work, per the table above;
+- a `GET /webrtc/whep` probe returns `405` (built, enabled, not
+  [TLS-gated](#tls-gating-for-signalling-webrtcenabled) on this page's
+  scheme) — a `426`/`403`/unreachable probe falls through to buffered
+  instead of auto-selecting something that would immediately fail.
+
+This costs one extra round trip only on that first visit; every later load
+already has a stored preference and skips straight to it. Any existing
+preference — including an explicit choice of buffered fMP4 — is never
+second-guessed by this logic.
+
 ## Config keys
 
 See

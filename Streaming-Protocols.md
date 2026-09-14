@@ -269,7 +269,8 @@ See **[WebRTC](WebRTC.md)** for the full architecture: the wire flow,
 ICE-lite/STUN details, the DTLS security invariants (why no cookie
 mechanism is needed, why peer-certificate verification is `OPTIONAL` not
 `NONE`), SRTP's per-SSRC rollover/replay handling, session lifecycle, the
-`webrtc.enabled` TLS-gating tri-state, Firefox interop, and the optional
+`webrtc.enabled` TLS-gating tri-state, per-browser support and the
+preview page's format-persistence/auto-default logic, and the optional
 `audio.codec2` dual-encode that gives an AAC camera WebRTC audio (see
 [Audio](Audio.md#webrtc-audio-audiocodec2)) without touching RTSP/fMP4/SRT
 at all.
