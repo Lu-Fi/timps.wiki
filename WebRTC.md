@@ -6,10 +6,12 @@ a `POST /webrtc/whep` endpoint that speaks the
 [WHEP](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/) signalling
 convention (a browser posts an SDP offer, the camera answers with an SDP
 answer and a `Location` for teardown) in front of a hand-rolled **ICE-lite +
-DTLS-SRTP** media path. Built with `USE_WEBRTC` (off by default — see
-[Building](Building.md#feature-flags-use_)); gated at runtime by
-`webrtc.enabled` (also off by default — see
-[Configuration Reference](Configuration-Reference.md#webrtc--whep-endpoint)).
+DTLS-SRTP** media path. Built with `USE_WEBRTC` (**on by default** as of
+2026-09-14 — see [Building](Building.md#feature-flags-use_)); gated at
+runtime by `webrtc.enabled`, which defaults to `1` (on, TLS required for
+signalling wherever the http port has it) whenever the feature is compiled
+in — see
+[Configuration Reference](Configuration-Reference.md#webrtc--whep-endpoint).
 
 No new library: DTLS reuses the same mbedTLS `USE_TLS` already links
 (`src/tls.c`'s separate stream-transport config vs. this feature's own
@@ -28,12 +30,13 @@ in most browsers, but it is still HTTP-chunked-transfer-over-TCP with a
 deliberate client-side buffer margin (`http.adaptive_drop`,
 [Streaming Protocols](Streaming-Protocols.md#http-fmp4-preview-srcmp4httpdc--srcmp4fmp4c)).
 WebRTC's UDP/SRTP path removes head-of-line blocking and the buffer margin
-entirely, at the cost of needing a real DTLS/ICE stack on both ends. It
-does **not** replace fMP4 as the default — see
+entirely, at the cost of needing a real DTLS/ICE stack on both ends. See
 [Known limitations](#known-limitations) for exactly what this
-implementation does not attempt (TURN, congestion control, retransmission),
-which is also why `webrtc.enabled` stays off by default even on cameras
-that build it in.
+implementation does not attempt (TURN, congestion control, retransmission)
+— none of that blocks a LAN/VPN deployment, which is why both `USE_WEBRTC`
+and `webrtc.enabled` default on, but it is why the *preview page's* own
+default player is still buffered fMP4 unless a same-browser first visit
+[confirms WHEP would actually work](#client-format-selection-browser-support--persistence).
 
 ## Scope: what is and is not implemented
 
@@ -402,7 +405,7 @@ for the full `webrtc.*` table. All four keys
 `webrtc_start()` during boot, no `/control` POST path exists for this
 section at all, so changing any of them needs a restart. Briefly:
 
-- `webrtc.enabled` — tri-state, see [TLS gating](#tls-gating-for-signalling-webrtcenabled) above. Default `0`.
+- `webrtc.enabled` — tri-state, see [TLS gating](#tls-gating-for-signalling-webrtcenabled) above. Default `1` on `USE_WEBRTC` builds.
 - `webrtc.port` / `webrtc.port_max` — the UDP media port range. Default `0` = one ephemeral port per session.
 - `webrtc.channel` — which hub video source (`0`/`1`/...) WHEP serves. Default `0` (the main stream).
 
@@ -413,11 +416,11 @@ WebRTC audio) lives in the `audio.*` section instead — see
 
 ## Build flag and binary size
 
-`USE_WEBRTC=1` (off by default) implies `USE_TLS=1` and `USE_CONTROL=1` —
+`USE_WEBRTC=1` (on by default) implies `USE_TLS=1` and `USE_CONTROL=1` —
 the DTLS handshake, the X.509 parse, and the SHA-256 fingerprint check all
 need `USE_TLS`'s mbedTLS link, and the WHEP route is only reachable via the
 same auth/routing infrastructure `USE_CONTROL` builds. On the
-thingino-firmware side, `BR2_PACKAGE_TIMPS_WEBRTC` (`default n`) expresses
+thingino-firmware side, `BR2_PACKAGE_TIMPS_WEBRTC` (`default y`) expresses
 the same two dependencies as Kconfig `depends on` and additionally
 `select`s `BR2_PACKAGE_MBEDTLS_DTLS_SRTP` — see
 [Building](Building.md#building-as-part-of-thingino-firmware) for the

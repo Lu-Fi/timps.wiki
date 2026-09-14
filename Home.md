@@ -28,7 +28,7 @@ is the place to start.
 - **SRT output** (`USE_SRT`) — MPEG-TS over SRT, as a listener
   (`srt.mode=listener`, the default; e.g. `ffplay srt://<ip>:9000`) or as a
   caller dialling out to `srt.host` (`srt.mode=caller`).
-- **WebRTC / WHEP preview** (`USE_WEBRTC`, off by default) — a
+- **WebRTC / WHEP preview** (`USE_WEBRTC`, on by default) — a
   `POST /webrtc/whep` browser signalling endpoint in front of a hand-rolled
   ICE-lite responder, DTLS-SRTP and RFC 3711 SRTP (H.264 + optional G.711
   audio), for lower latency than the fMP4 preview on a LAN/VPN. See
