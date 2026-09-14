@@ -126,7 +126,6 @@ on a running capture channel).
 | `audio.spk_gain` | int | 25 | 0–100 (effective 0–31: `IMP_AO_SetGain`'s range, −39 dB … +6 dB in 1.5 dB steps; higher values are clamped to 31) | **Live** (same gate as `spk_volume`) | Speaker output gain. |
 | `audio.enabled` | bool | 1 | 0/1 | Restart-only | Master audio capture enable. |
 | `audio.codec` | enum | `aac` | `aac`\|`pcmu`\|`pcma`\|`opus`\|`none` (aliases `g711u`/`ulaw`→pcmu, `g711a`/`alaw`→pcma, `off`→none) | Restart-only | Audio codec. AAC needs `USE_FAAC`; `opus` needs `USE_STREAM_OPUS` (RTSP-only, RFC 7587 — see [Audio](Audio.md)/[Streaming Protocols](Streaming-Protocols.md)) and is only an accepted token on such a build. Falls back to AAC at parse time for any unrecognized token. |
-| `audio.codec2` | enum | `pcmu` (`none` without `USE_WEBRTC`) | `pcmu`\|`none` (aliases `g711u`/`ulaw`/`on`/`true`/`yes`/`1`→pcmu, `off`/`false`/`no`/`0`/empty→none) | Restart-only | Optional **second** G.711µ encode of the same captured PCM, published on a second hub source alongside the unchanged primary — exists solely so a [WebRTC/WHEP](WebRTC.md) session gets audio on a camera whose primary `audio.codec` is AAC (WHEP cannot carry AAC). Deliberately not the same parser as `audio.codec`: an unrecognized token here warns and falls back to **off**, not to AAC — a key whose only legal value is "G.711 or nothing" must never silently arm a codec the second source cannot produce. Skipped when the primary is already G.711. Only active (encoding) while a WebRTC session has actually subscribed to it — see [Audio](Audio.md#webrtc-audio-audiocodec2). |
 | `audio.samplerate` | int | 16000 | 8000–96000 | Restart-only | Capture sample rate in Hz. G.711 is pinned to 8000 Hz regardless of this value (see [Audio](Audio.md)). |
 | `audio.channels` | int | 1 | 1–2 | Restart-only | 1 = mono (native). 2 = "simulated stereo" — the mono mic duplicated to L=R, AAC only. |
 | `audio.bitrate` | int | 32 | 8–320 (kbps) | Restart-only | AAC encode bitrate. |
@@ -234,24 +233,6 @@ File-only startup settings (`USE_CONTROL` builds).
 | `events.enabled` | bool | 1 | 0/1 | File-only | `0` makes `/events` answer 404. |
 | `events.stats_ms` | int | 2000 | — | File-only | Period of the `stats` SSE event; `0` disables it. |
 | `events.max_clients` | int | 8 | — | File-only | Max concurrent `/events` connections; beyond this, `/events` answers 503. |
-
-## `webrtc.*` — WHEP endpoint
-
-`USE_WEBRTC` builds only. File-only: there is no `"webrtc"` handling in
-`control_apply_json()` at all, so none of these are POST-able via
-`/control` — every key here is read once at `webrtc_start()` during boot.
-See [WebRTC](WebRTC.md) for the full feature.
-
-| Key | Type | Default | Range | Live? | Description |
-| --- | --- | --- | --- | --- | --- |
-| `webrtc.enabled` | tri-state | **2** (on `USE_WEBRTC` builds) | 0\|1\|2 (`true`/`on`/`yes` → 1) | File-only | `0` = `/webrtc/whep` not served (`503` if the client probes it — see below). `1` = served; a plaintext signalling POST/DELETE is refused with `426` wherever this HTTP port also has TLS configured (`http.https`) — the offer carries the DTLS fingerprint and the answer carries the ICE password, so a rewritable exchange hands over the whole session. A port with no TLS configured at all is unaffected (a WHEP *playback* session itself needs no secure browser context). `2` = same as `1` but a plaintext POST is accepted anyway on a TLS-configured port — a deliberate hand edit, the same category as `audio.talk_ws=2`; default because most cameras have no `http`→`https` redirect configured, so `1` would silently `426` the signalling POST out of the box. Mirrors `audio.talk_ws`'s tri-state exactly — see [Audio](Audio.md#browser-push-to-talk-talk-use_bc_ws). A `GET /webrtc/whep` probe answers `503` (built in, off) vs. `404` (`USE_WEBRTC=0`, not built at all) — see [WebRTC](WebRTC.md#detecting-availability-from-a-client). |
-| `webrtc.port` | int | 0 | 0–65535 | File-only | First UDP port of the media port range. `0` = one ephemeral OS-assigned port per session (fine with no firewall in the way); a nonzero value opens a predictable range for a deployment that wants to firewall it. |
-| `webrtc.port_max` | int | 0 | 0–65535 | File-only | Last UDP port of the range. `0` (unset) derives to `webrtc.port` + 3 — one port per session slot (`WEBRTC_MAX_SESSIONS` = 4). Ignored entirely when `webrtc.port` is `0`. |
-| `webrtc.channel` | int | 0 | 0 – (configured video streams − 1) | File-only | Which hub video source WHEP serves. `0` = main stream. Useful for pointing WebRTC at a lower-profile substream for [Firefox interop](WebRTC.md#firefox-interop), since Firefox's H.264 decoder is genuinely baseline-profile constrained (unlike Chrome/Edge, which decode from the in-band SPS regardless). |
-
-`audio.codec2` (the optional G.711 second encode WebRTC audio needs on an
-AAC camera) lives in the `audio.*` section above, not here — see
-[Audio](Audio.md#webrtc-audio-audiocodec2).
 
 ## `osd.*` — on-screen display (global settings)
 
@@ -470,6 +451,7 @@ diagnostics.
 | `daynight.boot_probe` | int | 1 | 0/1 | **Live** | `1` = boot **measures** before it decides: one probe into the day pipeline, read against `day_gain`, regardless of what was persisted. `0` = adopt the persisted mode without measuring. Either way boot asserts the mode it ends up with on the board exactly once (`switch_cmd`), so a reboot can no longer leave the IR-cut filter and the LEDs in the other mode. Cost: one `switch_cmd` call when the answer is day, two when it is night; on a board that comes up in its reset (day) position the first moves nothing. |
 | `daynight.interval_ms` | int | 2000 | 100–60000 | **Live** | Sample interval. 2 s, not the pre-2026-08-17 500 ms: the exposure index needs the `/proc` scrape every tick and no confirmation window is shorter than 8 s. |
 | `daynight.diagnose_thresholds` | int | 0 | 0/1 | **Live** | Warn once a day when no probe has ever confirmed day and the best day-pipeline reading is still clear of `day_gain`. |
+| `daynight.history_s` | int | 0 (off) | 0–172800 (48h) | **Live** | Seconds of decision history kept in RAM for the WebUI tuning graph, served by `GET /control?dn_history=1`; `0` = off, and at `0` nothing is allocated at all. One 16-byte sample per 10 s, allocated on first push and resized in place when this changes, so 4 h costs 22.5 KB and the 48 h ceiling 270 KB. Anything above the ceiling is clamped (the POST response echoes the clamped value, and the daemon logs the effective size). Opt-in and decoupled from the tuning page's lifetime: the page's "collect in background" switch is the only thing that POSTs it, and it persists like any other key, so an explicit opt-in survives a reboot. With it off the page collects live into the tab over SSE instead; with it on the daemon owns the series, which is what lets the graph show the hours no tab was open (the WebUI is plain HTTP and therefore has no Service Worker to collect with). |
 | `daynight.irprobe_cmd` | string(64) | `timps-irprobe` | — | File-only, not GET-readable | Board script run as `<cmd> on\|off` to drive the IR illuminator **alone**, without moving the IR-cut filter. Its presence is what arms the silent probe and the trend path; set it empty to fall back to the audible probe only. Run via `fork`+`execlp`, never a shell. |
 | `daynight.switch_cmd` | string(64) | `daynight` | — | File-only, not GET-readable | Board script run as `<cmd> day\|night` on a switch. |
 | `daynight.isp_path` | string(128) | `/proc/jz/isp/isp-m0` | — | File-only, not GET-readable | ISP exposure proc file (gain **and** integration time). |

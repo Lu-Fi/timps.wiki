@@ -28,11 +28,6 @@ is the place to start.
 - **SRT output** (`USE_SRT`) — MPEG-TS over SRT, as a listener
   (`srt.mode=listener`, the default; e.g. `ffplay srt://<ip>:9000`) or as a
   caller dialling out to `srt.host` (`srt.mode=caller`).
-- **WebRTC / WHEP preview** (`USE_WEBRTC`, on by default) — a
-  `POST /webrtc/whep` browser signalling endpoint in front of a hand-rolled
-  ICE-lite responder, DTLS-SRTP and RFC 3711 SRTP (H.264 + optional G.711
-  audio), for lower latency than the fMP4 preview on a LAN/VPN. See
-  [WebRTC](WebRTC.md).
 - **On-demand encoding** — a stream's encoder only runs while at least one
   client is subscribed; idle streams cost ~0% CPU.
 - **Live control API** (`/control`, `USE_CONTROL`) — read and change ISP
@@ -73,7 +68,6 @@ availability) and links to the deeper `docs/sdk-feature-gaps.md` and
 | [Configuration Reference](Configuration-Reference.md) | Every `timps.conf` key, grouped by section, with type/default/range and live-vs-restart-only classification |
 | [HTTP /control API Reference](HTTP-Control-API.md) | The `/control` GET/POST JSON API, authentication, the `caps` capability object, and the `/events` SSE stream |
 | [Streaming Protocols](Streaming-Protocols.md) | RTSP, HTTP fMP4, MJPEG, snapshot and SRT — ports, transports, codecs, and client-compatibility notes |
-| [WebRTC](WebRTC.md) | The WHEP signalling endpoint, ICE-lite, DTLS-SRTP, session lifecycle, TLS gating, and what this implementation deliberately does not do (TURN, congestion control, NACK) |
 | [Motion Detection](Motion-Detection.md) | The IVS grid model, sensitivity mapping, the `on_motion` hook, and the T23 software-rotation coordinate caveat |
 | [Recording & Timelapse](Recording-Timelapse.md) | Continuous/motion-triggered SD recording with pre/post-roll, segment rotation, and periodic JPEG timelapse capture |
 | [Rate Control and Bandwidth: T23 vs T31](Rate-Control-Bandwidth.md) | Why the classic and new-generation encoder rate controllers use such different bandwidth for the same settings — a rate target vs. scene-content-adaptive quality |
