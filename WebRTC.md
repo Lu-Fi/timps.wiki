@@ -292,8 +292,16 @@ be probed directly. `GET /webrtc/whep` (no body) resolves to one of:
 | --- | --- |
 | `405` | Compiled in and enabled — the endpoint exists, only `POST`/`DELETE` are valid on it. |
 | `426` | Compiled in and enabled, but plaintext signalling is refused **here** — see [TLS gating](#tls-gating-for-signalling-webrtcenabled) below. |
-| `404` | `USE_WEBRTC=0`, or `webrtc.enabled=0`. |
+| `503` | Compiled in, but `webrtc.enabled=0` — built into this firmware, just turned off. |
+| `404` | `USE_WEBRTC=0` (the route doesn't exist at all), or some other startup failure left `webrtc_available()` false (e.g. no usable DTLS certificate — see `webrtc_start()`'s own `LOGE`). |
 | `403` | Reached, but nothing this request sent was authenticated. |
+
+`503` vs. `404` is a deliberate split (`src/mp4/httpd.c`, checked before
+`webrtc_available()`): a client can tell "this firmware has WebRTC, an
+operator just switched it off" apart from "this firmware was never built
+with it" without parsing the response body. `preview.html` acts on the
+difference — see [Client format selection](#client-format-selection-browser-support--persistence)
+below.
 
 This is exactly the probe both this project's `scripts/whep-test.html`
 standalone test page and the production WebUI's `preview.html` "WebRTC
@@ -350,6 +358,17 @@ the table says what the *code* checks for, and separately what's been
 | Buffered fMP4 (MSE) | `MediaSource` (or iOS's `ManagedMediaSource`) | confirmed working | confirmed working | expected to work, not separately verified |
 | Real-time (WebCodecs) | `window.VideoDecoder` + `EncodedVideoChunk` — Chrome/Edge 94+, Safari 16.4+, Firefox 130+ | confirmed working | option offered if the API exists; untested against this daemon's output | option offered if the API exists; untested against this daemon's output |
 | WebRTC (WHEP) | `window.RTCPeerConnection` | confirmed working (decodes from the in-band SPS regardless of SDP profile) | option stays selectable, but the daemon's H.264 stream needs a **profile-matched substream** — see [Firefox interop](#firefox-interop) | untested against this daemon; no confirmed report either way |
+
+**The WHEP option itself** reacts differently depending on *why* it can't
+be offered, using the [status codes above](#detecting-availability-from-a-client):
+missing browser support (no `RTCPeerConnection`) or a `404` probe (not
+built into this firmware) removes it from the select entirely — offering
+something that can only ever fail is worse than not offering it. A `503`
+(built in, `webrtc.enabled=0`) instead leaves it in the list, disabled,
+with a tooltip saying it's turned off — a visible hint that the feature
+exists and an operator could enable it, rather than making it look
+unsupported. A `426` (needs HTTPS) stays fully selectable, since reloading
+over `https://` fixes it immediately.
 
 **Persistence** (`localStorage["ms.latency"]`, not `sessionStorage` — survives
 closing the browser): once a viewer picks anything, that choice is what
