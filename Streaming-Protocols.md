@@ -247,7 +247,7 @@ ffplay srt://<ip>:9000
 ## WebRTC (WHEP) (`src/webrtc/`)
 
 Compiled only under `USE_WEBRTC` (on by default) and gated at runtime by
-`webrtc.enabled` (defaults to `1` on such a build). A browser `POST`s an SDP offer to
+`webrtc.enabled` (defaults to `2` on such a build). A browser `POST`s an SDP offer to
 `/webrtc/whep` on the HTTP port; the camera answers as an **ICE-lite**
 peer (one host candidate, no STUN/TURN client, no candidate gathering of
 its own) and completes a DTLS handshake as the passive side, then sends

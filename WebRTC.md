@@ -8,9 +8,10 @@ convention (a browser posts an SDP offer, the camera answers with an SDP
 answer and a `Location` for teardown) in front of a hand-rolled **ICE-lite +
 DTLS-SRTP** media path. Built with `USE_WEBRTC` (**on by default** as of
 2026-09-14 — see [Building](Building.md#feature-flags-use_)); gated at
-runtime by `webrtc.enabled`, which defaults to `1` (on, TLS required for
-signalling wherever the http port has it) whenever the feature is compiled
-in — see
+runtime by `webrtc.enabled`, which defaults to `2` (on, plaintext signalling
+accepted even where the http port has TLS configured — most cameras have no
+http→https redirect set up, so defaulting to `1` would silently `426` the
+very feature this turns on) whenever the feature is compiled in — see
 [Configuration Reference](Configuration-Reference.md#webrtc--whep-endpoint).
 
 No new library: DTLS reuses the same mbedTLS `USE_TLS` already links
@@ -324,9 +325,9 @@ mirroring `audio.talk_ws`'s pattern
 
 | `webrtc.enabled` | Behavior |
 | --- | --- |
-| `0` (default) | `/webrtc/whep` not served — `webrtc_available()` is false, every request is `404`. |
+| `0` | `/webrtc/whep` not served — `webrtc_available()` is false, every request is `404`. |
 | `1` | Served; if this HTTP port also has TLS configured (`http.https`), a **plaintext** POST/DELETE is refused with `426 Upgrade Required` rather than downgraded silently. A port with no TLS configured at all is unaffected — refusing plaintext there would only break a working setup, since a WHEP *playback* session needs no secure browser context to function (`RTCPeerConnection` construction and `createOffer()` work outside a secure context; only `getUserMedia()`/`VideoDecoder` need one). |
-| `2` | Same as `1`, but a plaintext signalling POST is accepted anyway on a TLS-configured port — a deliberate, explicit opt-out, the same category of hand-edit as `audio.talk_ws=2`. |
+| `2` (default on `USE_WEBRTC` builds) | Same as `1`, but a plaintext signalling POST is accepted anyway on a TLS-configured port — a deliberate, explicit opt-out, the same category of hand-edit as `audio.talk_ws=2`. Default because most cameras have no `http`→`https` redirect configured, so defaulting to `1` would silently `426` the signalling POST on the very camera this feature is meant to work on out of the box. |
 
 `GET /webrtc/whep` reports the resolved answer as the `426` vs. `405`
 status distinction above, so a client (like `preview.html`) never needs to
@@ -405,7 +406,7 @@ for the full `webrtc.*` table. All four keys
 `webrtc_start()` during boot, no `/control` POST path exists for this
 section at all, so changing any of them needs a restart. Briefly:
 
-- `webrtc.enabled` — tri-state, see [TLS gating](#tls-gating-for-signalling-webrtcenabled) above. Default `1` on `USE_WEBRTC` builds.
+- `webrtc.enabled` — tri-state, see [TLS gating](#tls-gating-for-signalling-webrtcenabled) above. Default `2` on `USE_WEBRTC` builds.
 - `webrtc.port` / `webrtc.port_max` — the UDP media port range. Default `0` = one ephemeral port per session.
 - `webrtc.channel` — which hub video source (`0`/`1`/...) WHEP serves. Default `0` (the main stream).
 

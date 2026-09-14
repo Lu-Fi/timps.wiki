@@ -34,7 +34,7 @@ HTTP fMP4/MSE preview is hard-coded AAC-only (`can_audio =
 `audio.codec2` existed, a WebRTC session on an AAC camera always answered
 its audio m-section with port 0: no audio at all.
 
-`audio.codec2 = pcmu` (off by default, restart-only — see
+`audio.codec2 = pcmu` (default on `USE_WEBRTC` builds, restart-only — see
 [Configuration Reference](Configuration-Reference.md#audio--capture-encode-speaker-defaults))
 arms a **second, independent** G.711µ encode of the same captured PCM,
 published on a second hub source (`HUB_AUDIO_SRC2`) alongside the
