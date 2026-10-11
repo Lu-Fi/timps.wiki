@@ -46,6 +46,11 @@ separately.
 1. **Preflight** — required tools present, optional SSH connectivity,
    camera reachability (ping is warn-only, not fail — it may be
    firewalled), and that the RTSP/HTTP TCP ports are actually open.
+   - **1b Build identity** — the `version` the camera reports in
+     `GET /control`, next to the local checkout's `git describe`; and
+     `caps.framesource` checked against `general.fs_keepalive` (an explicit
+     `0`/`1` must resolve to itself, auto `-1` to `0` or `1`; a timpsd without
+     the key is reported as info).
 2. **Discovery (ffprobe)** — probes both the main (`ch0`) and sub (`ch1`)
    RTSP streams for codec/resolution/fps/audio, recording nominal fps for
    later comparison.
@@ -256,6 +261,51 @@ a 2-hour soak run unless `--soak-dur` overrides), `drift` (standard + a
 2-hour single-session A/V drift run unless `--drift-dur` overrides).
 `soak` and `drift` are deliberately separate: both take hours and run
 serially, so bundling them would silently double a soak run's wall time.
+
+### `--profile openimp`: FrontCrop, encoder ROI and OpenIMP keys
+
+An opt-in section (`scripts/timps-qa-openimp.sh`, sourced by `timps-qa.sh`)
+that checks the **picture**, not just the POST reply. It never runs in an
+unfiltered run; select it with `--profile openimp` (preflight + this section
+only) or `--only openimp` (combinable, e.g. `--only 1b,openimp`):
+
+```sh
+scripts/timps-qa.sh --cam 192.168.10.163 --profile openimp --ssh root@192.168.10.163
+scripts/timps-qa.sh --cam 192.168.10.163 --profile openimp --include-experimental
+```
+
+It reads the tiers from `GET /control` (`caps.roi`, `caps.fcrop`,
+`caps.image`, `caps.framesource`, `caps.daynight`) and decides per feature:
+`effective` = real tests (a missing effect is FAIL), `experimental` = SKIP
+unless `--include-experimental` (then a missing effect is INFO),
+`unsupported` = the POST must be refused (422 `not_supported_on_soc`) and the
+stream must keep running, `sim` (host sim) = round-trips only, missing caps
+(older timps) = SKIP.
+
+| Test | Pass condition |
+| --- | --- |
+| FrontCrop, every enabled stream (`/snapshot.jpg?chn=S`, else an RTSP frame) | crop off → before; centered 50 % window and top-left 50 % window (at least `caps.fcrop.min_win`) → after. Size unchanged, NCC(after, matching sub-window of before) ≥ 0.85 and ≥ 0.10 above NCC(after, whole before) and NCC(after, the other window). `caps.fcrop.zoomable[S]=0` (T20 main) must keep the full picture. After crop off the full picture is back. `caps.fcrop.state` on/off; the first POST is re-sent once if it is not `on`, `waiting` is WARN and SKIPs the picture check. While these run an RTSP consumer is held on every zoomable stream: T10/T20/T21 refuse a window while the stream that would show it is idle. `caps.fcrop.live=0` (T23): SKIP; `--allow-restart` checks the persist only. |
+| Encoder ROI, streams with `caps.roi.streams[S]="ok"` | the 16-aligned box (~1/3 × 1/3) with the most texture; median Laplacian energy over 3 I-frames, inside/outside, ON vs OFF (`rel`). qp +D, D = min(20, `qp_delta_eff` max): rel ≤ 1 − 0.15·D/20; qp −15 (capped likewise): rel ≥ 1.05 (no effect = WARN only). No measurable effect is WARN, not FAIL, when \|D\| < 16 (the encoder clamps the table, T21 +13/−12) and `videoS.rc_mode` is not `fixqp`/`vbr` (those keep the bits in the region, so T21 under FixQP/VBR is graded), or, for blur, when `videoS.rc_mode` is `cbr` and rel is within 0.10 of the bar. An effect in the wrong direction (blur region sharper, rel ≥ 1.05; sharpen region blurrier, rel ≤ 0.85) is FAIL at any delta. A FAIL or a graded "no measurable effect" is measured once more on a fresh RTSP connection (new IDR; the first I-frame of every recording is dropped anyway, it can be the hub's cached IDR from before the POST): the second measurement decides and the line ends with `(recheck: first rel X, second rel Y)`; both are in `roi_metrics.txt`. A wrong-direction FAIL is not cleared by one PASS (before the IDR the region reads as no effect, not as the wrong sign): FAIL then PASS is WARN `(recheck disagrees: first rel X, second rel Y)`, FAIL twice stays FAIL. A first PASS and the WARN cases are not rechecked. No textured box found (vision helper error): SKIP. GET echo equal, `caps.roi.rejected[S]` unchanged. |
+| OpenIMP-only image keys (`colorfx scene dpc_strength defog_strength drc_strength sinter_strength temper_strength ae_compensation`) | in `caps.image`: POST/GET/restore round-trip; otherwise one POST answers 422. brightness 64→192→64→192 and ae_compensation 40→230→40→230 (each value: 8 s wait for the AE dead time, then up to 40 s settle - the T31 AE needs 25-30 s for 128→255): effect = mean(high, high again) − mean(low, low again) ≥ 8 (WARN if smaller, FAIL if ≤ −8). SKIP (inconclusive) when the two low or the two high readings differ by more than max(8, \|high − low\|/3) or `daynight.mode`/`night_baseline` changed in between (day/night switch, IR probe). With `--ssh` the section first waits until timpsd has run `OI_DN_BOOT_WAIT` s (default 75): the daynight boot probe switches the IR off and flips day/night in the first ~45 s. colorfx 1: saturation ≤ 35 % (B/W leaves a few percent of chroma noise; a no-op mode stays near 100 %) (SKIP without colour); sinter/temper: temporal noise as INFO. |
+| Rotation (restart-only, never changed) | if `videoN.rotation` is 90/270: `eff_width`/`eff_height` swapped and the stream size (ffprobe) equals them, or the start-up refusal as INFO. |
+| With `--ssh` | `timpsd --check-libs` (libimp flavour), the daynight `hr=` (AE reserve) values from logread as INFO. |
+
+Safety: the touched `image.*` keys, `image.fcrop_*` and the ROI slot used are
+saved first and restored at the end and from the EXIT/INT/TERM trap, then read
+back and compared (a FAIL if they differ). Nothing restart-only is changed and
+the script never restarts timpsd. A target listed in `QA_PROD_CAMS`
+(space/comma list) or whose hostname (via `--ssh`) matches `QA_PROD_RE`
+(default `prod`) is refused without `--allow-prod`.
+
+Limits: the scene must be **static, lit and textured** (a flat wall or night
+IR gives INCONCLUSIVE/SKIP, a moving scene spoils the ROI medians); AE is given
+`OI_SETTLE_MAX` seconds (default 8) per change (ae_compensation: 8 s + 40 s); the ROI sharpening check needs
+a base QP well above `min_qp`. Metrics: `scripts/qa/openimp_vision.py` (pure
+Python, no numpy; JPEG via ffmpeg), calibrated by
+`python3 scripts/qa/test_openimp_vision.py` (synthetic crops, blur/sharpen,
+and a real libx264 `addroi` encode). Against the sim
+(`--only openimp`) the round-trips run and the picture checks SKIP;
+`OI_SIM_IMAGES=1` runs them anyway as INFO lines (plumbing only).
 
 ### Output
 

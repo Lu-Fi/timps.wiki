@@ -36,7 +36,7 @@ control.c: timps_apply_setting("image.running_mode", ...)
 hal_ingenic.c: IMP_ISP_Tuning_SetISPRunningMode(...)
         │
         ▼
-fs_kick_running_mode()   (see below)
+fs_kick_chn0()   (see below)
 ```
 
 This indirection keeps the whole board in sync: the same script that
@@ -111,6 +111,127 @@ on every decision tick — which is what the 2 s default `interval_ms` pays for
 | **T** | trend probe | a 3-minute EMA of `D` below **75%** of a 60-minute one, held `probe_confirm_s` | **dawn** — a ramp too slow for path C's step bar (measured: a real twilight needs 106 minutes to reach it) | 0 clicks; only armed when `daynight.irprobe_cmd` makes the probe silent |
 | **B** | heartbeat probe | wall clock only, no sensor | a reference anchored too low, a scene the index cannot read | 2 clicks |
 | **D** | boot | one measurement at `t=0`, then one assertion | the persisted mode is a guess of unbounded age, and the board may be in the other mode | 1 `switch_cmd` if the answer is day, 2 if night |
+
+### When `night_gain` is out of reach (path A)
+
+Path A needs an index above `night_gain`, and the index is gain × ratio with
+the ratio at most 1. An AE that stops at its analog cap and leaves the digital
+gain at 0 therefore tops out at the cap itself, 256·2^(`MAX SENSOR analog
+gain`/32) — 4096 for a cap of 128, exactly the default `night_gain`. Measured
+on one Wyze Pan v1 (T20/jxf22, OpenIMP), one night: analog 128/128, ISP
+digital 0 of 32, integration time 87.6 %, `d` = 3587 on almost every sample —
+the camera stayed in day in a pitch-dark cellar, and the 32 unused digital
+units counted as reserve, so the railed variant of path A did not fire
+either.
+
+**Since v1.10.0**, where the published cap is `<= night_gain`
+(provably out of reach while the digital gain stays unused), path A also
+counts a day tick as dark when the analog gain is at >= 98 % of its cap, the
+ISP and sensor digital gain read 0 and the smoothed index is within 95 % of
+its highest settled value of that stretch at the cap — held `day_confirm_s`
+like the threshold. The plateau bar must clear 1.5 × `day_gain`, or the next
+probe would read the same scene as day and undo it. One WARN per session names
+the numbers. After the first such switch every `night_gain` comparison in
+the loop (the plain day test, the filter-cost and noir vetoes) uses that bar,
+so a ratio verdict cannot chase the rule. Night→day and boot are untouched:
+both read against `day_gain`, which a dark room exceeds. Everywhere the cap is
+above `night_gain`, or the dump has no cap or no `ISP digital gain` line,
+nothing changes. The pure rule is `src/dn_reach.h` (`make test-dn-reach`);
+corpus scenarios 55–59 (59: a lamp makes the silent probe say day while the
+day pipeline stays at the cap — one learning round trip, then the filter-cost
+veto holds night).
+
+The plateau is the highest settled value of the current stretch at the cap,
+not a learnt constant, so one transient cannot raise it for good. The price:
+on an AE that reaches the cap before its integration-time limit, the switch
+comes once the cap has been held `day_confirm_s` with the index not falling
+more than 5 %, possibly before the integration time has topped out (bounded
+below only by the 1.5 × `day_gain` bar).
+
+What is measured: one camera, one night, the stuck-in-day symptom and its
+numbers. What is not: the rule on that camera (pending a field test), why that
+AE stops where it does (OpenIMP), and any camera whose cap is slightly above
+`night_gain` but whose AE stops below it — the cap proves nothing there and
+the old behaviour stays.
+
+That last case turned out to be the Pan itself. On the open stack the dump
+is `isp-m0`, written by open-tx-isp's compact T20 AE, and in that mode the
+`MAX SENSOR analog gain` line prints the sensor maximum (`attr->max_again >>
+11`, 158 on jxf22) while the AE clamps at its tuning ceiling (128). Derived,
+not read off the camera: the open-tx-isp 3cf9bdac source of the image, and the
+probe line's `lit_hr=124`, which is (158 − 66) + 32 for the analog 66 the
+exposure log shows at that moment (128 would give 94). With 158 the cap is
+7838 > 4096, so the plateau rule never fired in the 2026-10-07 soak (no
+`reachable plateau` line in the central log).
+
+Confirmed on the device 2026-10-09 (Pan, open-tx-isp 3cf9bdac, timps
+ed60eae): `isp_info` on the same camera publishes `MAX SENSOR analog gain :
+128` — the AE's cap — next to `isp-m0`'s 158. Reproduced with
+`daynight.boot_probe = 0` and a persisted day (`image.running_mode = 0`) in
+the dark: day adopted at boot, `d` 3587 constant, no switch. **Since
+v1.10.0** timps reads that line from `isp_info` beside a configured `isp-m0`
+(cached, re-read every ~5 min) and uses the lower of the two maxima for the
+plateau rule and the AE reserve; it logs once `… publishes MAX SENSOR analog
+gain 158, isp_info 128: using 128 …`. On the Pan the reserve at the cap drops
+from 30 + 32 to 0 + 32 units (the IT stop), still above the 8-unit clip
+limit, so nothing else changes there. Scenario 64 models the reproduction
+(one switch to night after `day_confirm_s`), 65 is its negative control
+(`isp_info` 160: the lower value stays 158, day as before); not yet run on
+the camera. On older builds: `daynight.night_gain` below the plateau, e.g.
+3000.
+
+### When the silent probe sees light the day pipeline does not
+
+A silent probe compares the night pipeline (IR-cut open) with and without
+the camera's own illuminator. r ≤ 2 means "the illuminator is not what lights
+this scene" — which is also true when the light is infrared from somewhere
+else: another camera's illuminator in the same cellar. The IR-cut filter
+removes that light, so the day pipeline stays dark. Two cameras, one night
+each (2026-10-07):
+
+- **Wyze Pan v1** (T20/jxf22, OpenIMP): came up in day (`running_mode=0`),
+  the boot measurement read the day pipeline at 3587 and switched to night.
+  20 s later path C fired against a reference of 3489 — the level it had
+  come up with, i.e. a day-pipeline level — the probe read lit 401, dark 483,
+  r = 1.20, and switched to day. The plateau rule (above) was inert, so the
+  camera stayed in day: no DAYNIGHT line for the rest of the night.
+- **SecuPlug SP1** (T10L/jxh42, OpenIMP): `switching to day (IR ratio 1.36)`
+  at 23:17:38, `switching to night (exposure 4179 > 4096)` at 23:18:36 — a
+  switch pair per such probe. (From the field notes; this camera is not in
+  the central syslog, so its probe line is not quoted here.)
+
+**Since v1.10.0** two changes:
+
+1. A night that a measurement proved — path A's switch, a probe that found
+   night (the boot measurement included), a silent probe with r ≥ 2, the
+   pegged or filter-cost verdict — keeps a flag. While it is set, a silent
+   probe's "the room supplies the light" only switches to day if the lit
+   level is measurably brighter than the night reference (below 90 % of it,
+   the heartbeat's `DN_MOVED_MARGIN`). Otherwise: `silent probe (…): r=…
+   but the lit level … is no brighter than the proven night reference … —
+   light the day pipeline does not see, staying night`. A night that was
+   adopted (another tool switched the ISP, `boot_probe=0`) is not proven and
+   keeps the old behaviour, so a night adopted in daylight still ends at the
+   next probe. The filter-cost veto runs first and is unchanged.
+2. When the boot measurement starts from a board that came up in **day**, its
+   pre-level is not used as the night reference (it is the day pipeline's);
+   the reference is anchored from the night pipeline after 30 s, like after
+   any other switch. That removes the immediate path-C probe after such a
+   boot.
+
+Unchanged: a real light (the lit level falls below 90 % of the reference)
+goes to the ratio exactly as before, and so does a dawn — r can only fall
+below 2 once the ambient light outweighs the illuminator, which puts the lit
+level under the reference. Residual: a reference anchored *before* the other
+cameras' illuminators came on is darker than the scene with them, so the
+first probe after that can still try day once; the bounce off `night_gain`
+re-anchors the reference and the next probe is held. On the Pan, a legitimate
+day (cellar lamp on) that ends with the lamp off still has no way back to
+night while timps reads only `isp-m0`'s 158 (fixed by the `isp_info` read
+above). The pure gate is
+`src/dn_proven.h` (`make test-dn-proven`); corpus scenarios 60 (Pan), 61
+(T10), 62 (a lamp still switches to day), 63 (a dawn after a night of held
+probes switches once).
 
 The construction rule, and the thing the previous design lacked:
 
@@ -255,8 +376,14 @@ clip protection either. That is announced once per session as a WARN
 ("the ISP dump reports no gain ceilings …"), not left to be inferred from
 `hr=-1` in a probe line. Both fleet T20s do publish the ceilings (jxf23:
 32 units ISP digital, jxf22: 45 — same SoC, different sensors, so a
-hard-coded value would be wrong on one of them); the warning exists for the
-dump variant nobody has met yet.
+hard-coded value would be wrong on one of them). The open-tx-isp T41 dump is
+such a variant: its `AeMaxAGain` is the uncapped sensor maximum, not the AE's
+ceiling, so it is not used. On T41 with the open stack the reserve comes, since
+v1.10.0, from `IMP_ISP_Tuning_GetAeExprInfo` instead (`AeMaxAGain`,
+which open-tx-isp fills with the smaller of sensor maximum and gain cap, against
+`TotalGainDb`, log2 in Q16); integration time adds a stop only while the gain
+is still 1x, because above that the AE sits at its own limit, which can be
+below the published maximum (T55A dump: 1750 of 2092 lines at 6.9x).
 
 Both ratio thresholds ship at `2.0`, so with the defaults the "escalate" row
 never fires. Setting `ir_ratio_day` below `ir_ratio_night` opens a deliberate
@@ -516,7 +643,7 @@ Two of them exist as a pair and should stay that way:
 The difference between the two is the entire argument for changing the metric,
 written as an assertion rather than a claim.
 
-## The ISP running-mode latch quirk and `fs_kick_running_mode()`
+## The ISP running-mode latch quirk and `fs_kick_chn0()`
 
 Even with all of the above working correctly, one more hardware quirk
 remained and was root-caused on a real deployed camera (cam-L Y4,
@@ -534,34 +661,43 @@ day→night switch (plus both automatic re-asserts) all reported success,
 `/proc/jz/isp/isp-m0` kept reporting "Running Mode: Day," and the
 always-on substream showed a visibly magenta, IR-lit image all evening.
 
-The fix, in `src/hal/hal_ingenic.c`:
+The fix, in `src/hal/hal_ingenic.c` (`fs_kick_chn0()`, state machine in
+`src/hal/fs_ref.h`): after every `running_mode` apply, and once per request
+that changed `hflip`/`vflip`, the HAL makes sure FrameSource channel 0 runs:
 
-```c
-#define FS0_MODE_KICK_US 500000
-static void fs_kick_running_mode(void)
-{
-    if (!g_hcfg || !g_hcfg->video[0].enabled) return;
-    fs_use(0);
-    usleep(FS0_MODE_KICK_US);
-    fs_unuse(0);
-}
-```
+- **chn0 idle:** enable it (a real `EnableChn` edge, which also re-applies
+  `hflip`/`vflip`/`running_mode`), let it run 500 ms (roughly 12 frames at
+  25 fps, generous margin over the 1–2 frames empirically needed to latch the
+  mode), then return. The kick keeps its reference for another
+  `MS_IDLE_STOP_US` (2 s) and the idle producer loops release it, so chn0 is
+  disabled about 2–3 s after the kick instead of right after the 500 ms.
+- **chn0 already running** (a client, the motion pin or a previous kick): no
+  edge and no wait.
+- **chn0 kept alive** (`general.fs_keepalive`, the default on open-stack
+  T23/T41): the kick does nothing at all; chn0 has been running since start,
+  so the Set latches on the next frames (assumed, not yet measured on that
+  stack). The kick only takes (or
+  extends) the same 2 s hold, so the channel cannot idle-stop before the Set
+  has latched.
 
-After every `running_mode` apply, the HAL briefly forces FrameSource
-channel 0 active — via the same refcounted `fs_use()`/`fs_unuse()` pair
-that on-demand streaming already uses — for 500ms (roughly 12 frames at
-25fps, generous margin over the 1–2 frames empirically needed to latch
-the mode). If chn0 is already streaming (a client is watching the main
-stream), this is a cheap no-op ref bump; if chn0 was idle, it's a real
-but transient wake that guarantees the queued mode change actually
-applies before the channel is allowed to idle-stop again.
+Up to v1.9.33 the kick dropped its reference right
+after the 500 ms, even when chn0 was already running (and then still waited
+500 ms). That made the end of every kick a `DisableChn`, and at start-up the
+next thing that happened was the first timelapse shot, an `EnableChn` a few
+milliseconds later. A disable followed by an enable within a few hundred
+milliseconds while another channel streams is the pattern that hangs
+open-stack T23/T41 SoCs (`dev_notes/FS_KEEPALIVE_2026-10.md`).
+On the vendor SoCs the latch behaviour is unchanged: chn0 still runs at least
+500 ms after an idle-time Set, now longer. What differs is that chn0 is
+disabled 2–3 s later, and that a consumer arriving inside those seconds
+finds it running instead of re-enabling it.
 
 This means the return code of `SetISPRunningMode()` is now also checked
 and logged (`LOGW` on failure) rather than ignored outright, and a
 diagnostic (debug-level only) read-back via `GetISPRunningMode` is
 logged, with the caveat that this readback is a libimp *userspace* value
 (there is no kernel read path on T23) and so isn't by itself proof the
-pipeline actually latched — it's `fs_kick_running_mode()` that provides
+pipeline actually latched — it's `fs_kick_chn0()` that provides
 the actual fix.
 
 ## Machine-readable log lines
@@ -617,6 +753,139 @@ in `/etc/timps.conf`; without it the line simply stops, and a counting
 dashboard reads "no probes" where it should read "not logged". The
 `switching to` line above stays at `LOGI` unconditionally.
 
+## Idle-Dark (IR LED off while nobody watches)
+
+**Since v1.10.0**, off by default: `daynight.ir_idle_off = 1`,
+`daynight.ir_idle_linger_s` (default 60 s, 0..3600), both live via
+`/control`. WebUI: Day / Night → Settings → "IR light when idle".
+
+### What it does
+
+At night the IR LED normally burns all night, whether anyone looks or not.
+With Idle-Dark, once no picture consumer has been there for
+`ir_idle_linger_s`, timps switches **only the IR LED** off. The IR-cut filter
+stays open and the ISP stays in night mode, so nothing clicks and no colour
+switch happens. Picture consumers are video and JPEG subscribers (RTSP,
+WebRTC, fMP4, MJPEG, SRT, `/snapshot.jpg`, timelapse, the recorder), motion
+detection's FrameSource and a set `jpeg.snapshot_path`. Audio-only clients do
+not count. A consumer inside the linger is not an event; the linger covers
+10 s snapshot polling and DESCRIBE→PLAY. Keep it longer than
+`timelapse.interval_s`: with both at 60 s the linger can run out on the tick
+before each shot, and every shot lights the LED once (set e.g. 90 s).
+
+### Requirements
+
+* **FrameSource keepalive** (`general.fs_keepalive`; auto = on only for
+  OpenIMP builds on T23 and T41). Without it the AE stops when the last
+  consumer leaves and nothing can be measured while idle. Elsewhere it
+  needs `general.fs_keepalive = 1` and a restart, untested there.
+* **A switchable illuminator**: `daynight.irprobe_cmd` (default
+  `timps-irprobe`) with the verbs `idle` (LED off) and `state` (prints
+  `on`/`off`). Firmware must ship the new hook (thingino `ciao` from commit
+  `67fbc42e9`, 2026-10; the failsafe below from `3af7d99e4`). The illuminators it switches are the
+  ones ticked in `daynight.controls` (IR 850/940 nm); a ticked **white
+  light** makes it refuse, because it would light every reading.
+* **Automatic switching by light level**: `daynight.enabled = 1` and
+  `daynight.mode = auto`. Calendar mode (`schedule`) hands the LED back.
+
+### Why off by default
+
+With 850 nm LEDs the red glow is visible. When it goes out, anyone in front
+of the camera can tell that nobody is watching or recording - "IR off" means
+"nobody is watching". The first seconds of a new stream are also darker, and
+the decision path has not yet been measured on enough cameras (see the
+measurement list in `dev_notes/DN_IDLE_DARK_2026-10.md`). For 940 nm or
+indoor cameras the tell does not matter.
+
+### How it decides, in plain words
+
+1. **Going dark.** At night, in auto mode, after the boot measurement, with
+   no probe in flight, at least 5 s after the last switch and with the
+   linger over, timps runs `<irprobe_cmd> idle`. The next 8 s are a silent
+   probe that does **not** relight: a large drop (ratio ≥ 2) confirms night,
+   a small one with exposure reserve left means the room is lit (day, one
+   switch, nobody watches). Anything unclear stays night and dark. An
+   unwatched boot whose silent probe proves night goes dark straight away.
+2. **Measuring while dark.** The IR-cut is still open and the LED off, so the
+   AE now reads the ambient light without the LED ("noir"). timps keeps that
+   reading; the LED is re-asserted off after 8 s, 16 s and then every 10 min
+   in case the board script lit it. Each re-assert also renews the hook's
+   15 min failsafe (step 7).
+3. **Freshness check.** If the exposure has not moved at all in the 8 s after
+   the LED went off, the AE is not running without a consumer on this
+   SoC/stack. timps logs a WARN, turns the LED back on and does not try
+   again until the next day/night switch.
+4. **Dawn without a viewer (noir day rule).** Noir below `day_gain` for
+   `probe_confirm_s`, and the hook's `state` says the LED really is off →
+   switch to day. Noir is optimistic (the filter is open), so if the day
+   optics turn out too dark, path A switches back within ~30 s and timps
+   learns how much darker the scene gets with the filter closed
+   (`noir_cost`); that veto stops the same false day the next morning.
+5. **A viewer arrives (wake).** The subscribe kicks the day/night thread
+   (not the next 2 s tick): the LED goes on at once (one hook call). If the
+   noir reading is valid, already below `day_gain` and `state` confirms the
+   LED is off, timps switches to day instead and the LED stays off.
+6. **Warm-up hold.** After a wake, JPEG grabs (`/snapshot.jpg`, timelapse)
+   wait for the AE for ~3.5 s, at most 5 s. Streams are not held.
+7. **Giving the LED back.** `ir_idle_off = 0`, `daynight.enabled = 0`,
+   `mode = schedule`, a failing re-assert and a timps stop all turn the LED
+   on. If `timpsd` dies while the LED is off (SIGKILL, OOM, a crash),
+   nothing in the firmware restarts it. The hook's `idle` arms a 15 min
+   watchdog that each re-assert renews; once timps stops renewing it, it
+   relights the LED, unless the board has switched to day meanwhile. The
+   picture is therefore dark for at most ~15 min after the last re-assert,
+   and the camera stays without a streamer until `S95timps start`; that
+   start's boot probe then decides afresh. A hook without the watchdog
+   (firmware before `3af7d99e4`) leaves the LED off until that start.
+
+### What the user sees
+
+* The IR glow goes out about `ir_idle_linger_s` after the last viewer.
+* A new viewer: LED on within one hook call; the first 1-4 s of video are
+  dark or overexposed while the AE settles on the LED.
+* `/snapshot.jpg` after a dark period answers up to ~3.5 s (max 5 s) later
+  than usual. Home Assistant's default timeout is 10 s.
+* WebUI chip: "IR off (idle)", "IR on · watched", "IR on · off in N s",
+  "IR on · going dark", "ready (day)", "off" or "not available: …". The
+  page's own preview counts as a viewer.
+
+### Trade-offs
+
+* The 850 nm tell above.
+* First-snapshot delay after every wake; a poll slower than the linger pays
+  one LED on/off pair and one held snapshot per poll.
+* **Heartbeat probes in the dark are audible** (every `heartbeat_s` /
+  `heartbeat_max_s`, 4-12 h by default): a silent probe cannot work while
+  the LED is already off, so the heartbeat uses the IR-cut probe.
+* Cameras with a permanent consumer (Frigate/NVR, `record.enabled`,
+  `motion.enabled`, `jpeg.snapshot_path`) never go idle: no effect, no cost.
+
+### Troubleshooting: `daynight.ir_idle.reason`
+
+`GET /control` → `daynight.ir_idle` = `{cfg, available, reason, dark,
+watched, linger_left_s}`; `caps.daynight.ir_idle` says whether this start can
+use it at all (keepalive).
+
+| `reason` | Meaning | Fix |
+| --- | --- | --- |
+| `disabled` | `ir_idle_off = 0` (`cfg` 0), or `daynight.enabled = 0` | turn the switch / automatic switching on |
+| `schedule` | `daynight.mode = schedule` | "Decided by: Light level" (`mode = auto`) |
+| `keepalive` | no FrameSource keepalive on this start (one WARN) | `general.fs_keepalive` (auto on OpenIMP T23/T41; elsewhere `1` + restart, untested) |
+| `no_illuminator` | `daynight.irprobe_cmd` empty, or the illuminator was retired after two failed switches | set the hook, tick IR 850/940 nm, check the board's IR GPIOs; a restart re-tests |
+| `white_light` | the hook refused `idle` (exit 3): white light is in `daynight.controls` | untick "White light" |
+| `hook` | `idle` exit 1/2 (hook without the verb, nothing switchable) or repeated failures | update the firmware's `timps-irprobe`; switching the key off and on retries |
+
+`available = 1` but the LED never goes out: someone is watching
+(`watched = 1`, check `GET /control?clients=1`, motion detection, the
+recorder), or the log has `exposure did not move in 8s with the illuminator
+off` (the AE stops without a consumer here: leave the feature off on this
+camera). The WARN lines are listed in `docs/ai/troubleshooting.md` §3.9.
+
+### How to turn it off
+
+POST `{"daynight":{"ir_idle_off":0}}` (or the WebUI switch): the LED comes
+back on at once and the key is persisted.
+
 ## Live control and status
 
 | Action | Effect |
@@ -625,7 +894,7 @@ dashboard reads "no probes" where it should read "not logged". The
 | `POST /control {"daynight":{"mode":"schedule",...}}` | Switches decision source; validated against `auto`/`schedule` (and the legacy `sensor`/`time`/`sun` spellings) before being applied. |
 | `POST /control {"image":{"running_mode":1}}` | Manually forces the ISP mode (what the board switch script itself calls). Re-posting the *same* value still re-drives the ISP (see [HTTP /control API Reference](HTTP-Control-API.md)) — necessary precisely because of the latch quirk above. |
 | `POST /control {"daynight":{"probe":1}}` | Arms one silent IR probe for the next tick, without waiting for the jump trigger, the trend or the heartbeat. A command, not a setting — counted in `accepted`/`rejected` like `record.clip`. Rejected when there is no `daynight.irprobe_cmd` configured or the silent probe has retired itself for the session (see "When the illuminator command doesn't work" above). |
-| `GET /control` `"daynight"` object | Read-only status: `enabled`, `mode` (0 day/1 night), `brightness` (%), `total_gain` (IMP `[24.8]` linear), **`exposure`** (the index the decision actually runs on — plot this one when diagnosing), `ae_luma`, `night_baseline`/`day_trigger` (kept under their old key names, now carrying the proven night reference and the probe bar, `-1` outside night), the configured thresholds, `diagnose_thresholds`, and — always — today's computed `sun_computed_sunrise`/`sun_computed_sunset`. |
+| `GET /control` `"daynight"` object | Read-only status: `enabled`, `mode` (0 day/1 night), `brightness` (%), `total_gain` (IMP `[24.8]` linear), **`exposure`** (the index the decision actually runs on — plot this one when diagnosing), `ae_luma`, `night_baseline`/`day_trigger` (kept under their old key names, now carrying the proven night reference and the probe bar, `-1` outside night), the configured thresholds, `diagnose_thresholds`, the Idle-Dark state `ir_idle` (`cfg`, `available`, `reason`, `dark`, `watched`, `linger_left_s`, see above), and — always — today's computed `sun_computed_sunrise`/`sun_computed_sunset`. |
 | `GET /events?stream=daynight` | Pushes the same status object on connect and then whenever mode flips, brightness moves ≥1%, or gain moves ≥5% relative (or ≥8 absolute near zero) — see [HTTP /control API Reference](HTTP-Control-API.md#event-types). |
 | `GET /control?dn_history=1` | The decision series (gain, exposure index, `ae_luma`, brightness, mode, one sample per 10 s) out of the in-RAM ring `daynight.history_s` sizes — off by default. Unlike the SSE stream this keeps accumulating with no client connected, which is what lets the WebUI tuning graph plot hours nobody was watching. Cursor-paged; see [HTTP /control API Reference](HTTP-Control-API.md#dn_history1). |
 

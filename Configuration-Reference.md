@@ -66,12 +66,23 @@ trusted, because a mismatching name/i2c address would crash the ISP driver.
 | `sensor.fps` | int | *(unset → driver `max_fps`, capped at 30 or the fastest enabled `video<N>.fps` if higher; else video0.fps, else 25)* | 0–120 | Restart-only | Sensor capture frame rate, applied once at ISP init. The auto value is capped at 30, or at the fastest enabled `video<N>.fps` if that is higher; set it explicitly to go higher. The log line `sensor fps: requested N, driver holds n/d` shows what the driver accepted. Not the same as `video<N>.fps`. |
 | `sensor.width` | int | *(unset → auto/video0.width, fallback 1920)* | 0–8192 | Restart-only | Sensor native width. |
 | `sensor.height` | int | *(unset → auto/video0.height, fallback 1080)* | 0–8192 | Restart-only | Sensor native height. |
+| `sensor.i2c_adapter` (alias `i2c_adapter_id`) | int | -1 (unset → 0) | -1–15 | File-only | **T40/T41 only.** I2C adapter the sensor is wired to. |
+| `sensor.mclk` | int | -1 (unset → 0) | -1–2 | File-only | **T40/T41 only.** Sensor clock source, MCLK0/1/2. |
+| `sensor.video_interface` | int | -1 (unset → 0) | -1–2 | File-only | **T40/T41 only.** 0 = MIPI CSI0, 1 = MIPI CSI1 (T40 only, ignored with a WARN on T41), 2 = DVP. |
+| `sensor.default_boot` | int | -1 (unset → 0) | -1–15 | File-only | **T40/T41 only.** Sensor driver boot setting index. |
+| `sensor.rst_gpio` | int | -1 (none) | -1–255 | File-only | **T40/T41 only.** Sensor reset GPIO number. |
+| `sensor.pwdn_gpio` | int | -1 (none) | -1–255 | File-only | **T40/T41 only.** Sensor power-down GPIO number. |
 
 `sensor.*` **is** accepted by `POST /control` (`{"sensor":{...}}`) for
 persistence — it is listed in `caps.restart` alongside `video`, and a
 changed key comes back in the POST reply's `deferred_keys` — but has
 no live-apply path; the value is written to the config file and takes
-effect at the next ISP init.
+effect at the next ISP init. The six board-wiring keys
+(`i2c_adapter` … `pwdn_gpio`) are the exception: not POST-able, edit
+`/etc/timps.conf` and restart. Use them when `IMP_ISP_AddSensor` fails because
+the board wires the sensor off I2C adapter 0 / MCLK0 / CSI0 (e.g. Eufy S350:
+`i2c_adapter = 1`, `mclk = 1`, `default_boot = 4`, `rst_gpio = 91`). An
+invalid value is logged and dropped; other SoCs ignore them with a warning.
 
 ## `image.*` — ISP tuning
 
@@ -82,7 +93,7 @@ echoed back — it just has no visible effect until/unless a firmware update
 adds support. `image.running_mode` is additionally special: re-posting the
 *same* value still re-drives the ISP (skipping the flash write) because it
 is treated as a hardware-sync command, not just stored state — see
-[Day/Night](Day-Night.md) for why, including the `fs_kick_running_mode()`
+[Day/Night](Day-Night.md) for why, including the `fs_kick_chn0()`
 latch-kick this triggers.
 
 | Key | Type | Default | Range | Live? | ISP capability gate | Description |
@@ -95,12 +106,12 @@ latch-kick this triggers.
 | `image.hflip` | bool | 0 | 0/1 | Live | all SoCs (via `SetHVFLIP` on T40/T41) | Horizontal flip. Global (all streams). Use with `vflip` for a 180° flip on SoCs without a rotation path. |
 | `image.vflip` | bool | 0 | 0/1 | Live | all SoCs | Vertical flip. Global (all streams). |
 | `image.running_mode` | int | 0 | 0 = day, 1 = night | Live | all SoCs | ISP day/night running mode. Normally driven by the [Day/Night](Day-Night.md) thread's switch script, not set directly by a user. |
-| `image.anti_flicker` | int | 2 | 0 = off, 1 = 50 Hz, 2 = 60 Hz | Live | all SoCs | Anti-flicker (banding) compensation. |
-| `image.ae_compensation` | int | 128 | 0–255 | Live | `ISP_HAS_AECOMP`: all except T21, T40/T41 | AE (auto-exposure) compensation/EV bias. |
+| `image.anti_flicker` | int | 1 (2 up to 1.9.33) | 0 = off, 1 = 50 Hz, 2 = 60 Hz | Live | all SoCs | Anti-flicker (banding) compensation. Set it to your mains frequency, see below. |
+| `image.ae_compensation` | int | 128 | 0–255 | Live | `ISP_HAS_AECOMP`: all except T21 and T40; T41 only with OpenIMP (since 1.9.33) | AE (auto-exposure) compensation/EV bias. |
 | `image.max_again` | int | 160 | 0–255 | Live | `ISP_HAS_GAINS`: all except T40/T41 | Max analog gain ceiling. |
 | `image.max_dgain` | int | 80 | 0–255 | Live | `ISP_HAS_GAINS` | Max digital gain ceiling. |
-| `image.sinter_strength` | int | 128 | 0–255 | Live | `ISP_HAS_NR`: all except T40/T41 | Spatial noise reduction strength. |
-| `image.temper_strength` | int | 128 | 0–255 | Live | `ISP_HAS_NR` | Temporal noise reduction strength. |
+| `image.sinter_strength` | int | 128 | 0–255 | Live | `ISP_HAS_NR`: all except T40; T41 only with OpenIMP (since 1.9.33) | Spatial noise reduction strength. |
+| `image.temper_strength` | int | 128 | 0–255 | Live | `ISP_HAS_NR`: all except T40; T41 only with OpenIMP (since v1.10.0) | Temporal noise reduction strength; on T41 visible only at high gain. |
 | `image.dpc_strength` | int | 128 | 0–255 | Live | `ISP_HAS_DPC`: T23/T31/C100 | Defective pixel correction strength. |
 | `image.defog_strength` | int | 128 | 0–255 | Live | `ISP_HAS_DEFOG`: T23/T31/C100 | Defog strength. |
 | `image.drc_strength` | int | 128 | 0–255 | Live | `ISP_HAS_DRC` (WDR): T21/T23/T31/C100 | Dynamic range compression (WDR) strength. |
@@ -109,14 +120,40 @@ latch-kick this triggers.
 | `image.scene` | int | 0 | 0–14 | Live | Scene preset (SDK `IMPISPSceneMode`). Only with an OpenIMP build (`USE_OPENIMP`). |
 | `image.backlight_compensation` | int | 0 | 0–10 | Live | `ISP_HAS_BACKLIGHT`: T23/T31/C100 | Backlight compensation. |
 | `image.core_wb_mode` | int | 0 | 0–9 (0–8 on T10/T20/T30) | Live | `ISP_HAS_WB`: all except T40/T41 | White balance mode: 0 auto, 1 manual, 2 daylight, 3 cloudy, 4 incandescent, 5 fluorescent, 6 twilight, 7 shade, 8 warm fluorescent, 9 custom. |
-| `image.wb_rgain` | int | 0 | 0–65535 | Live | `ISP_HAS_WB` | Manual WB red gain (used when `core_wb_mode` selects manual). |
-| `image.wb_bgain` | int | 0 | 0–65535 | Live | `ISP_HAS_WB` | Manual WB blue gain. Since v1.9.21, `GET /control` reports the gains in effect as read-only `image.wb_live` `{"rgain","bgain"}`, a start value for manual mode that matches auto. |
+| `image.wb_rgain` | int | 0 | 0–255 (T10/T20/T30), 0–4095 (T21/T23/T31), 0–65535 elsewhere | Live | `ISP_HAS_WB` | Manual WB red gain (used when `core_wb_mode` selects manual). The scale differs per SoC: 128 = 1.0 on T10/T20/T30, 256 = 1.0 on T21/T23/T31. The per-SoC clamp is new in v1.10.0 (up to 1.9.33: 0–65535 everywhere, T10/T20/T30 wrapped values above 255). |
+| `image.wb_bgain` | int | 0 | same as `wb_rgain` | Live | `ISP_HAS_WB` | Manual WB blue gain. Since v1.9.21, `GET /control` reports the gains in effect as read-only `image.wb_live` `{"rgain","bgain"}`, a start value for manual mode that matches auto. |
 
 ### Picking `image.anti_flicker`
 
-Anti-flicker quantises the AE's exposure time to whole mains half-periods, so
-it puts a **floor** under the exposure. The default `2` (60 Hz) mirrors
-prudynt and raptor; use `1` in 50 Hz regions. Use `0` (off) for a very bright
+Set it to the mains frequency where the camera hangs:
+
+* `1` (50 Hz, the default since v1.10.0): Europe, most of Asia and
+  Africa, Australia.
+* `2` (60 Hz): most of the Americas, South Korea, Taiwan, the Philippines,
+  Saudi Arabia, western Japan (eastern Japan is 50 Hz).
+
+Lamps flicker at twice the mains frequency (100 or 120 Hz). Anti-flicker
+quantises the AE's exposure time to whole half-periods (10 ms at 50 Hz,
+8.33 ms at 60 Hz), so every exposure collects the same light whatever the
+phase. The wrong value steps the exposure in the wrong unit and shows as
+horizontal bands under LED or fluorescent light, rolling at the beat between
+the light and the frame rate (5 Hz at 15 fps on 50 Hz mains). A T23 sc2336p
+on 50 Hz mains measured 1.15 % RMS row ripple at `2` and 0.09 % at `1`.
+
+Up to 1.9.33 the default was `2` (60 Hz, the vendor SDK convention that
+prudynt and raptor also follow), and thingino's shipped `/etc/timps.conf`
+writes the key explicitly. An upgraded camera whose config was ever saved
+therefore stays on `2`. A fresh flash, a factory reset, a config that was
+never saved (it still comes from the image) or one without the key gets `1`.
+In a 60 Hz region, set `2` after such an upgrade or reset:
+
+```sh
+curl -s -X POST http://127.0.0.1:8880/control -d '{"image":{"anti_flicker":2}}'
+```
+
+It applies live and persists to `/etc/timps.conf`.
+
+Anti-flicker puts a **floor** under the exposure. Use `0` (off) for a very bright
 close-up scene whose exposure visibly pulses: there the AE needs an exposure
 below the first node, and it oscillates between honouring the node
 (overexposed) and breaking it.
@@ -125,6 +162,34 @@ At `sensor.fps = 30` the GC2053 T31 driver publishes a 25 fps line model at
 probe time, so the ISP scales the nodes by 1.2× and neither `1` nor `2` lands
 on a true mains period; at `sensor.fps = 25` the model is consistent and both
 settings are correct.
+
+### FrontCrop: `image.fcrop_*` (since v1.10.0)
+
+| Key | Type | Default | Range | Live? | Description |
+| --- | --- | --- | --- | --- | --- |
+| `fcrop_enable` | bool | 0 | 0/1 | **Live** where `caps.fcrop.live`; restart on T23 (OpenIMP) without the driver's `fcrop_upscale_pct` parameter | ISP FrontCrop ("zoom"): only the window below reaches the streams; each stream scales it to its own size. |
+| `fcrop_x` | int | 0 | 0–8192 | as above | Left edge, sensor-sized picture pixels (unrotated, as shown with `image.hflip`/`vflip`; OpenIMP T21/T23/T31 mirror x and y for the flips, T10/T20 only y). |
+| `fcrop_y` | int | 0 | 0–8192 | as above | Top edge. |
+| `fcrop_w` | int | 0 | 0–8192 | as above | Width; at least 64. |
+| `fcrop_h` | int | 0 | 0–8192 | as above | Height; at least 64. |
+
+x/y/w/h follow the FrameSource crop convention (left, top); the SDK struct
+is ordered top, left and the HAL maps it. timps evens the values, moves the
+window inside the sensor and refuses anything under 64×64; the SDK then
+refuses a window no stream can show (`-EINVAL`: `caps.fcrop.state` =
+`rejected`, one WARN; any other error: `failed`). Keep the stream aspect ratio
+or the picture is stretched. Device-tested (by the OpenIMP maintainer) on T10,
+T20 and T21 with OpenIMP — on T20 only the downscaled streams show the window.
+T23 and T31 with OpenIMP are effective and live when the driver has the
+open-tx-isp `fcrop_upscale_pct` parameter (checked at start; open-tx-isp
+b15ef235 has it). Without it T31 is experimental and T23 experimental and
+start-only: a POST persists and applies at the next `/etc/init.d/S95timps
+restart`; it needs open-tx-isp 3cf9bdac or newer (older drivers hung the
+pipeline on a crop change). A window smaller than a stream that is not scaled
+down is refused. Vendor T23 refuses the keys. See
+[Platform & SDK Support](Platform-SDK-Support.md#roi-and-frontcrop-tiers) for
+all SoCs. Privacy masks, OSD and ROI regions stay in stream-frame coordinates:
+the scene moves under them.
 
 ## `audio.*` — capture, encode, speaker defaults
 
@@ -376,6 +441,33 @@ boot — `GET /control`'s `caps.privacy.available` reflects this).
 \* Live only if an OSD group already exists for that stream at boot;
 otherwise the value persists but has no visible effect until restart.
 
+## `roi<S>.<N>.*` — encoder ROI (since v1.10.0)
+
+`S` = video stream (0/1), `N` = region slot (0–3, `MS_MAX_ROI`; the SDK has 8,
+timps uses 4). Per-region QP for H.264 via `IMP_Encoder_SetChnROI`. POST as
+`{"roi":{"0":{"1":{"enabled":1,"x":640,"y":320,"w":320,"h":240,"qp":-6}}}}`.
+
+| Key | Type | Default | Range | Live? | Description |
+| --- | --- | --- | --- | --- | --- |
+| `enabled` | bool | 0 | 0/1 | **Live** | Region on/off. |
+| `x`, `y` | int | 0 | 0–8192 | **Live** | Top-left corner, pixels of the encoded stream. |
+| `w`, `h` | int | 0 | 0–8192 | **Live** | Size; rounded outwards to 16×16 macroblocks. |
+| `qp` | int | -5 | -51–51 | **Live** | Delta -26..25 or absolute 0..51, clamped per `qp_mode`. |
+| `qp_mode` | int | 1 | 0/1 | **Live** | `1` delta to the frame QP, `0` absolute QP. |
+
+The encode thread applies a change before its next frame; an idle stream gets
+its regions when it starts. The SDK rectangle holds two inclusive corners, not
+a width/height, and libimp clips nothing — timps converts and clamps. Only
+unrotated H.264 streams take regions (`caps.roi.streams`); on an H.265 or
+rotated stream a file value logs one WARN at start, while a POST is accepted
+and persisted without any effect or log line. Device-tested (by the OpenIMP
+maintainer, not timps) on T10, T20 and T21 with OpenIMP (T10: QP51 region
+-25 % bitrate; T21: on by default, `OPENIMP_T21_ROI=0` in the environment turns
+it off and timps reports experimental). Vendor T10/T20/T21 are experimental
+(T21: no effect seen). T23 refuses the keys (the encoder only stores the
+region); T31 ROI exists in OpenIMP as `SetChnRoiAttr` but is not wired yet.
+Everything else refuses the keys. `caps.roi.tier` reports it.
+
 ## `motion.*` — motion detection
 
 See [Motion Detection](Motion-Detection.md) for the full grid model.
@@ -495,8 +587,10 @@ diagnostics.
 | `daynight.boot_probe` | int | 1 | 0/1 | **Live** | `1` = boot **measures** before it decides: one probe into the day pipeline, read against `day_gain`, regardless of what was persisted. `0` = adopt the persisted mode without measuring. Either way boot asserts the mode it ends up with on the board exactly once (`switch_cmd`), so a reboot can no longer leave the IR-cut filter and the LEDs in the other mode. Cost: one `switch_cmd` call when the answer is day, two when it is night; on a board that comes up in its reset (day) position the first moves nothing. |
 | `daynight.interval_ms` | int | 2000 | 100–60000 | **Live** | Sample interval. 2 s, not the pre-2026-08-17 500 ms: the exposure index needs the `/proc` scrape every tick and no confirmation window is shorter than 8 s. |
 | `daynight.diagnose_thresholds` | int | 0 | 0/1 | **Live** | Warn once per daemon session — after three consecutive failed probes — when no probe has ever confirmed day and the best day-pipeline reading is still clear of `day_gain`. |
+| `daynight.ir_idle_off` | int | 0 | 0/1 | **Live** | **Since v1.10.0.** Idle-Dark: at night, once no picture consumer has been there for `ir_idle_linger_s`, switch only the IR LED off (IR-cut and ISP stay in night) and decide at the next consumer from the reading taken meanwhile. Needs the FrameSource keepalive (`general.fs_keepalive`, auto on OpenIMP T23/T41), auto mode and a `timps-irprobe` with the `idle`/`state` verbs. Off by default: with 850 nm LEDs the glow going out shows that nobody watches. Status `daynight.ir_idle`; see [Day/Night](Day-Night.md#idle-dark-ir-led-off-while-nobody-watches). |
+| `daynight.ir_idle_linger_s` | int | 60 | 0–3600 | **Live** | **Since v1.10.0.** How long after the last picture consumer the IR LED may go off. A poll slower than this costs one LED on/off pair and one held snapshot per poll; keep it longer than `timelapse.interval_s` (at 60/60 every shot can light the LED once). |
 | `daynight.history_s` | int | 0 (off) | 0–172800 (48h) | **Live** | Seconds of decision history kept in RAM for the WebUI tuning graph, served by `GET /control?dn_history=1`; `0` = off, and at `0` nothing is allocated at all. One 16-byte sample per 10 s, allocated on first push and resized in place when this changes, so 4 h costs 22.5 KB and the 48 h ceiling 270 KB. Anything above the ceiling is clamped (the POST response echoes the clamped value, and the daemon logs the effective size). Opt-in and decoupled from the tuning page's lifetime: the page's "collect in background" switch is the only thing that POSTs it, and it persists like any other key, so an explicit opt-in survives a reboot. With it off the page collects live into the tab over SSE instead; with it on the daemon owns the series, which is what lets the graph show the hours no tab was open (the WebUI is plain HTTP and therefore has no Service Worker to collect with). |
-| `daynight.irprobe_cmd` | string(64) | `timps-irprobe` | — | File-only, not GET-readable | Board script run as `<cmd> on\|off` to drive the IR illuminator **alone**, without moving the IR-cut filter. Its presence is what arms the silent probe and the trend path; set it empty to fall back to the audible probe only. Run via `fork`+`execlp`, never a shell. |
+| `daynight.irprobe_cmd` | string(64) | `timps-irprobe` | — | File-only, not GET-readable | Board script run as `<cmd> on\|off\|idle\|state` to drive the IR illuminator **alone**, without moving the IR-cut filter (`on`/`off` for the silent probe, `idle`/`state` for Idle-Dark). Its presence is what arms the silent probe and the trend path; set it empty to fall back to the audible probe only. Run via `fork`+`execlp`, never a shell. |
 | `daynight.switch_cmd` | string(64) | `daynight` | — | File-only, not GET-readable | Board script run as `<cmd> day\|night` on a switch. |
 | `daynight.isp_path` | string(128) | `/proc/jz/isp/isp-m0` | — | File-only, not GET-readable | ISP exposure proc file (gain **and** integration time). |
 | `daynight.trace_path` | string(128) | `""` | — | File-only, not GET-readable | Opt-in decision-trace CSV for the replay harness. **tmpfs only**; 1 MB cap, rotated once to `<path>.1`. |
@@ -538,6 +632,7 @@ them.
 | `general.debug_modules` | string(64) | `""` | comma list of log tags | **Live** | Modules raised to DEBUG regardless of `loglevel` (`HAL_ING,DAYNIGHT`). Names rather than a bitmask: a mask in a config file silently means something else once a module is added, and nothing warns. It matters because the ring buffer is 64 KB and recycles in minutes under load - raising the global level to reach one subsystem loses the lines it was raised for. Case-insensitive, up to 8 names; over-long or surplus names are rejected with a WARN, an unknown (but well-formed) name simply never matches. A listed module passes at **every** level, not only its DEBUG lines. See [Logging](Logging.md). |
 | `general.imp_polling_timeout` | int | 500 | — | File-only | `IMP_Encoder_PollingStream` timeout, ms. |
 | `general.osd_pool_size` | int | 1024 | — | File-only | Max OSD pool size (KB) reserved for small OSD regions. |
+| `general.fs_keepalive` | int | -1 | -1..1 | File-only | FrameSource keepalive. `1`: every video FrameSource is enabled once at start and held until the daemon stops (encoders stay on-demand), so nothing disables a FrameSource at runtime. `0`: FrameSources run only while something consumes them (the classic on-demand model). `-1` (auto): **on for OpenIMP builds on T23 and T41**, where a FrameSource disable/enable while the sensor streams can hang the SoC; off everywhere else, because the idle cost of a permanently running FrameSource (CPU, heat, ~6.3 MB rmem for a 1080p main stream) is unmeasured there. Also `auto`, `on`/`true`/`yes`, `off`/`false`/`no`; an unknown word logs a warning and stays auto. Effective value: `caps.framesource` in `GET /control`. See [Architecture](Architecture.md#framesource-keepalive-generalfs_keepalive). |
 | `general.syslog` | bool | on | 0/1 | File-only | Also mirror log output to syslog (`logread`). A side-effecting key: applied immediately at config-load time via `log_set_syslog()`, but not stored as a field, so it cannot be echoed back by any getter. |
 
 ## `sim.*` — host simulation backend
@@ -575,8 +670,8 @@ hardcode the table into a client — see
 | --- | --- | --- | --- | --- | --- |
 | `video<N>.enabled` | bool | 1 / 1 | 0/1 | Restart-only | Enable this stream. |
 | `video<N>.codec` | enum | `h264` / `h264` | `h264`\|`h265` (aliases `hevc`) | Restart-only | Video codec. H.265 only where the platform's encoder API supports it — see [Platform & SDK Support](Platform-SDK-Support.md). |
-| `video<N>.width` | int | 1920 / 640 | 64–4096 | Restart-only | Encode width (pre-rotation). |
-| `video<N>.height` | int | 1080 / 360 | 64–4096 | Restart-only | Encode height (pre-rotation). |
+| `video<N>.width` | int | 1920 / 640 | 64–4096 | Restart-only | Encode width (pre-rotation). With neither `width` nor `height` set, a known sensor size that fits inside the default is used instead, so nothing is upscaled (a 1280x720 sensor streams 1280x720; since v1.10.0). |
+| `video<N>.height` | int | 1080 / 360 | 64–4096 | Restart-only | Encode height (pre-rotation). Unset: see `width`. |
 | `video<N>.fps` | int | 25 / 25 | 1–120 | Restart-only | Encode frame rate of this stream only. It does **not** set the sensor rate; that is `sensor.fps`. |
 | `video<N>.bitrate` | int | 3000 / 512 | 16–50000 (kbps) | **Mixed** (live on every SoC as of 2026-08-21, see below) | Target bitrate. |
 | `video<N>.rc_mode` (alias `mode`) | enum | `cbr` / `cbr` | `cbr`\|`vbr`\|`fixqp`\|`smart`\|`capped_vbr`\|`capped_quality` | **Mixed** (live on classic SoCs only, see below) | Rate-control mode. |
@@ -590,7 +685,7 @@ hardcode the table into a client — see
 | `video<N>.change_pos` | int | 80 / 80 | 50–100 | Restart-only | Classic-SoC VBR/Smart only: percentage of `bitrate` above which the controller starts raising QP. Measured to have no observable effect on a T23 (80/65/50 gave identical output) — treat as unverified rather than a reliable lever. No equivalent on the new API; same one-shot warning as `quality_lvl`. |
 | `video<N>.i_bias_lvl` | int | 0 / 0 | -3–3 | **Mixed** (live on classic SoCs and T31/C100, see below) | I-frame QP bias (negative = more bits on keyframes). Classic SoCs: both CBR and VBR/Smart. New API: wired on T31/C100 via `IMP_Encoder_SetChnQpIPDelta` (readable back as `encoder.<n>.rc.ip_delta`); T40/T41 have no such call and warn once instead. |
 | `video<N>.fluc_lvl` | int | 0 / 0 | 0–4 | Restart-only, H265 only | Classic-SoC H265 CBR/VBR/Smart: bitrate fluctuation allowed relative to the average. No H264 equivalent field, and the T23 SW-rotate path is H264-only so never sees this key. No equivalent on the new API. |
-| `video<N>.rotation` | int | 0 / 0 | `0`\|`90`\|`270` (+`180` on T40/T41 only); legacy `1`/`2` accepted as raw `rotTo90` values | Restart-only, `USE_ROTATE` builds only | Image rotation — see [Platform & SDK Support](Platform-SDK-Support.md) and `docs/rotation.md`. Unsupported values on a given SoC are coerced to `0` with a warning. |
+| `video<N>.rotation` | int | 0 / 0 | `0`\|`90`\|`270` (+`180` on T40/T41 only); legacy `1`/`2` accepted as raw `rotTo90` values | Restart-only, `USE_ROTATE` builds only | Image rotation — see [Platform & SDK Support](Platform-SDK-Support.md) and `docs/rotation.md`. Unsupported values on a given SoC are coerced to `0` with a warning. T10/T20/T21 (OpenIMP builds, since v1.10.0): sub streams only, 16-aligned, ≤704x576, and only with an OpenIMP that has T1x rotation (`6b7f5ae`); otherwise the stream starts unrotated with a warning. |
 | `video<N>.buffers` | int | 2 / 2 | 1–8 | Restart-only | IMP video buffer count (`nrVBs`). Explicitly setting this makes the HAL trust it as-is instead of applying its own safety clamp. |
 | `video<N>.rtsp_path` | string(64) | `/ch0` / `/ch1` | — | **Live** (documented exception, see above) | RTSP mount path for this stream. |
 | `video<N>.jpeg` (alias `jpeg_enabled`) | bool | 1 / 1 | 0/1 | File-only | Enable a piggyback JPEG encoder sharing this stream's FrameSource (used by `/snapshot.jpg`/`/stream.mjpeg?chn=N` and [timelapse](Recording-Timelapse.md)). |

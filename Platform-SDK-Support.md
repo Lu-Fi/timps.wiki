@@ -62,8 +62,8 @@ for the full per-key table. Summary:
 | Hue (`SetBcshHue`) | T23, T31, T40, T41, C100 |
 | Backlight comp / defog / DPC strength | T23, T31, C100 |
 | DRC / WDR strength | T21, T23, T31, C100 |
-| Highlight depress, sinter/temper NR, max analog/digital gain, manual WB, ISP-level hflip/vflip | All **except** T40/T41 (`ISP_NEW_TUNING_API`) |
-| AE compensation | All except T21 and T40/T41 |
+| Highlight depress, sinter/temper NR, max analog/digital gain, manual WB, ISP-level hflip/vflip | All **except** T40/T41 (`ISP_NEW_TUNING_API`); sinter NR (since 1.9.33) and temper NR (since v1.10.0) on T41 with OpenIMP |
+| AE compensation | All except T21 and T40; T41 with OpenIMP (since 1.9.33) |
 | AE average luminance (`GetAeLuma`, secondary day/night metric) | T21, T23, T31, C100 |
 | Real sensor-attr readback (`GetSensorAttr`) | T23, T31, T32, T33, T40, T41, C100 (absent on T10/T20/T21/T30) |
 
@@ -99,18 +99,73 @@ lives in `docs/rotation.md`; the tiers are:
 
 | Tier | Macro | Platforms | Mechanism |
 | --- | --- | --- | --- |
-| No rotation primitive | *(none)* | T10, T20, T21, T30, C100 | `rotation` accepts only `0`; any 90/180/270 request is coerced to 0 with a warning. |
+| No rotation primitive | *(none)* | T30, C100; T10, T20, T21 with the vendor libimp | `rotation` accepts only `0`; any 90/180/270 request is coerced to 0 with a warning. |
 | Software 90/270 (opt-in) | `ROT_HAS_SW_90` | T23 (needs `USE_SW_ROTATE=1`) | CPU NV12 transpose per frame + libimp's unbound `IMP_Encoder_YuvEncode` path. Real CPU cost on the single core, H.264-only, software text-OSD only (no logos/privacy covers on the rotated stream), and the [motion grid](Motion-Detection.md#the-t23-software-rotation-coordinate-caveat) needs an explicit coordinate-mapping fix since IVS itself still sees the pre-rotation frame. |
-| FrameSource software rotate | `ROT_HAS_FS_ROTATE` | T31 | `IMP_FrameSource_SetChnRotate` — rotation happens inside libimp, not visible to the rest of timps as "software," but still not true hardware. Hardware OSD/privacy overlays work on rotated 90/270 streams (fixed 2026-07-23) but are confined to a top-band region on non-square rotated streams due to an OSD coordinate range-check quirk. |
+| FrameSource software rotate | `ROT_HAS_FS_ROTATE` | T31; T10, T20, T21 with OpenIMP | `IMP_FrameSource_SetChnRotate` — rotation happens inside libimp, not visible to the rest of timps as "software," but still not true hardware. Hardware OSD/privacy overlays work on rotated 90/270 streams (fixed 2026-07-23) but are confined to a top-band region on non-square rotated streams due to an OSD coordinate range-check quirk (vendor libimp only). On T10/T20/T21 (OpenIMP only, since v1.10.0, not yet tested on hardware): sub streams only, 16-aligned, at most 704x576; `video0` and anything larger start unrotated. Needs an OpenIMP with T1x rotation (commit `6b7f5ae`, branch `claude/t1x-rotation`, not in OpenIMP `next` or any thingino `ciao` OpenIMP pin); timps probes `SetChnRotate` with a 0x0 picture at start and brings the stream up unrotated when the OpenIMP stubs (`9cab219`, returns success without rotating) or refuses (`6857610`, `0c02f45`, `636b6ac`) it. |
 | True hardware I2D rotate | `ROT_HAS_HW_I2D` | T40, T41 | The dedicated I2D hardware block. Full framerate, all resolutions, no OSD/privacy limitations. The only tier where `rotation=180` is a real, distinct, **per-channel** capability (elsewhere, 180 was removed as a redundant, incorrectly-per-stream-modeled *global* ISP flip — use `image.hflip`+`image.vflip` instead, which is always available independent of `USE_ROTATE`). |
 
 `ROT_HAS_90` (gating whether 90/270 are accepted at all) is defined
 whenever any of the three apply-path macros above is active, or on the
 host sim. Rotation direction conventions are **not** uniform across
-platforms (T23 and T40/T41: 90° = clockwise; T31: 90° = counter-clockwise,
+platforms (T23 and T40/T41: 90° = clockwise; T31 and T10/T20/T21: 90° = counter-clockwise,
 kept that way specifically for numeric compatibility with prudynt-t's raw
 `rotTo90` enum values) — see `docs/rotation.md` for the full rationale and
 on-device test history.
+
+## ROI and FrontCrop tiers
+
+Since v1.10.0, encoder ROI (`roi<S>.<N>.*`) and ISP FrontCrop
+(`image.fcrop_*`) carry a per-SoC tier in `src/roi_caps.h`, reported as
+`caps.roi.tier` / `caps.fcrop.tier`: **effective** = device-tested,
+**experimental** = the call exists and returns 0 but the effect is unverified
+(or known absent), **unsupported** = refused. Both setters are bound weak, so a
+libimp without the symbol reports unsupported at run time. The OpenIMP tiers
+come from device tests by the OpenIMP maintainer (OpenIMP d03ca24, open-tx-isp
+3cf9bdac), not from timps itself.
+
+| SoC | ROI vendor | ROI OpenIMP | FrontCrop vendor | FrontCrop OpenIMP |
+| --- | --- | --- | --- | --- |
+| T10 | experimental | **effective** | unsupported | **effective**, live |
+| T20 | experimental | **effective** | unsupported | **effective**, live (downscaled streams only) |
+| T21 | experimental (no effect seen) | **effective** (`OPENIMP_T21_ROI=0` turns it off → experimental) | unsupported | **effective**, live |
+| T23 | unsupported (encoder only stores the region) | unsupported | unsupported (untested) | **effective**, live with the driver's `fcrop_upscale_pct` parameter (open-tx-isp b15ef235); otherwise experimental, **start-only** (needs 3cf9bdac+) |
+| T30, C100 | unsupported | — | unsupported | — |
+| T31 | unsupported (no ROI symbol in 1.1.x) | **effective** (`SetChnRoiAttr`, needs OpenIMP d03ca24 + fec3e69; `OPENIMP_T31_ROI=0` → unsupported) | experimental, live (no zoom without open-tx-isp `fcrop_upscale_pct`) | **effective**, live with the driver's `fcrop_upscale_pct` parameter (open-tx-isp 27dc8be4+); otherwise experimental, live |
+| T40, T41 | unsupported (vendor T41 takes deltas only; not device-tested) | unsupported (T41 experimental, off in libimp) | unsupported | unsupported |
+
+T23/T31 FrontCrop with OpenIMP: timps checks at start for
+`/sys/module/tx_isp_t23|t31/parameters/fcrop_upscale_pct`, which only drivers
+with the T23 crop-hang fix (open-tx-isp 164225e5/25b1d8c7) or the T31 guard
+(27dc8be4) have. Without it, T23 stays start-only (older drivers hung the
+pipeline on a crop change): a POST is persisted and applied at the next
+`/etc/init.d/S95timps restart`. A window smaller than a stream that is not
+scaled down is refused with `-EINVAL` (one WARN, `caps.fcrop.state` =
+`rejected`).
+
+ROI QP ranges: delta -25..25 everywhere (-26 gave invalid H.264 on T20); T21
+honours only about -12..+13 (`caps.roi.qp_delta_eff`), positive deltas are
+also capped by `max_qp`. An absolute QP is sent as a clamped delta when it is
+more than 25 from a possible picture QP (`caps.roi.abs_window`). T10/T20 crop
+only downscaled (sub) streams; a main stream at sensor size cannot zoom
+there (`caps.fcrop.zoomable`).
+
+Raising a tier after a device test is one line in `src/roi_caps.h` plus its
+`ROI_MATRIX` entry in the Makefile (`make test-roi`).
+
+## FrameSource keepalive default
+
+`general.fs_keepalive = -1` (the default) resolves per build, from
+`FS_KEEPALIVE_AUTO` in `src/hal/fs_ref.h`:
+
+| Build | Auto resolves to | Why |
+| --- | --- | --- |
+| T23 with `USE_OPENIMP` | **on** | FrameSource disable/enable edges while streaming hung a T23 on the open stack. |
+| T41 with `USE_OPENIMP` | **on** | Reproduced hang (3/3): one channel stopped and restarted within ~200 ms while the other ran. |
+| T10, T20, T21, T30, T31, T40 with `USE_OPENIMP` | off | No hang known; idle cost of a 24/7 FrameSource unmeasured on these (mostly small-RAM) SoCs. |
+| Every vendor-libimp build (incl. T23, T41) | off | Same; the vendor T41 has not been tested for the fault. |
+
+`general.fs_keepalive = 1` turns it on anywhere (opt-in), `0` turns it off
+anywhere. See [Architecture](Architecture.md#framesource-keepalive-generalfs_keepalive).
 
 ## Where to go deeper
 
