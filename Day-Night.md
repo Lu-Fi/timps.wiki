@@ -14,6 +14,12 @@ stub functions report `enabled=0` and fall back to whatever
 > when the lit level falls `jump_pct` (20 %) below the last look; a **check**
 > (day pipeline, one click) when the look reads below the bar; failed checks
 > lock out for 1, 2, 4 … min; a check anyway after `heartbeat_max_s` (12 h).
+> **Since v1.11.0** a look also starts when the colour of the lit picture
+> (AWB statistics) moves `color_pct` (3 %) from the last look for 20 s — a
+> weak lamp that barely brightens the IR picture (at most every 5 min,
+> doubling to 45 min; status `color_trigger`, `color_dev_pct`); a look taken
+> while the lit level is still moving sets no reference, the next settled
+> level does; vendor T21 no longer reads `isp_path`.
 > Retired: `probe_min_gap_s`, `probe_confirm_s`, `boot_probe`,
 > `diagnose_thresholds`, the IR-ratio verdict, the trend trigger, the night
 > reference ratchet and its vetoes. The sections below that describe probes,
@@ -115,6 +121,9 @@ signal across the whole range.
 Both fields come from the `daynight.isp_path` scrape, so that scrape now runs
 on every decision tick — which is what the 2 s default `interval_ms` pays for
 (the gain half still prefers `IMP_ISP_Tuning_GetTotalGain` where available).
+**Since v1.11.0** vendor T21 skips the scrape (the vendor tx-isp-t21 driver
+corrupts the kernel heap on that proc read; an oops killed the day/night
+thread) and takes the integration-time ratio from `IMP_ISP_Tuning_GetExpr`.
 
 ## Five paths, none of which can block another
 
@@ -620,6 +629,29 @@ than kept as dead weight. `daynight.diagnose_thresholds` covers the same
 failure mode today: it names the value to raise `day_gain` above instead of
 trying to raise it automatically.
 
+## Changes in v1.11.0
+
+* **Jump bar from what failed.** Every look → check pair teaches `k` (day
+  reading / dark look reading); the dark readings of the last failed checks
+  are kept across jumps. A jump look asks again only below 0.9 × the lowest
+  failed dark reading (at most 2 × `day_gain`, at least `day_gain / k`).
+* **Light that creeps in** (dawn with daylight infrared, k 4-5; a fire) asks
+  again within 60 min of a failed check only once that check's `k` predicts
+  day; a sudden light (a lamp: the level moved more than 15 % within the
+  minute before the jump) still asks at once when it pulls the dark reading
+  below 70 % of the failed one. Measured: a bedroom dawn went from 6 to 3
+  failed checks.
+* **A check's "day" must hold.** "Night" is final at once; "day" only once the
+  reading has stayed below `day_gain` for 10 s after the settle time. The open
+  T40 driver reported the night-side exposure for about 14 s after the switch,
+  so a dark check read "day" and the camera sat in day mode with its
+  illuminator off, setting off every IR camera next to it.
+* **Colour trigger** (`daynight.color_pct`): a colour change of the lit
+  picture starts a look; with it working, the timer look runs every 6 h.
+* **Boot check** at once when clearly dark, otherwise after at most 30 s.
+* A keyframe 0.8 s after every IR or IR-cut switch; day/night is held in day
+  while an OpenIMP test pattern runs.
+
 ## Anti-flapping guards
 
 Three, all unchanged from the pre-redesign machinery, which the design notes
@@ -883,7 +915,7 @@ use it at all (keepalive).
 | --- | --- | --- |
 | `disabled` | `ir_idle_off = 0` (`cfg` 0), or `daynight.enabled = 0` | turn the switch / automatic switching on |
 | `schedule` | `daynight.mode = schedule` | "Decided by: Light level" (`mode = auto`) |
-| `keepalive` | no FrameSource keepalive on this start (one WARN) | `general.fs_keepalive` (auto on OpenIMP T23/T41; elsewhere `1` + restart, untested) |
+| `keepalive` | no FrameSource keepalive on this start (one WARN) | `general.fs_keepalive` (auto on OpenIMP T23/T40/T41; elsewhere `1` + restart, untested) |
 | `no_illuminator` | `daynight.irprobe_cmd` empty, or the illuminator was retired after two failed switches | set the hook, tick IR 850/940 nm, check the board's IR GPIOs; a restart re-tests |
 | `white_light` | the hook refused `idle` (exit 3): white light is in `daynight.controls` | untick "White light" |
 | `hook` | `idle` exit 1/2 (hook without the verb, nothing switchable) or repeated failures | update the firmware's `timps-irprobe`; switching the key off and on retries |
@@ -906,8 +938,8 @@ back on at once and the key is persisted.
 | `POST /control {"daynight":{"enabled":false}}` | Switches to manual mode; the thread keeps sampling for status but stops forcing switches. |
 | `POST /control {"daynight":{"mode":"schedule",...}}` | Switches decision source; validated against `auto`/`schedule` (and the legacy `sensor`/`time`/`sun` spellings) before being applied. |
 | `POST /control {"image":{"running_mode":1}}` | Manually forces the ISP mode (what the board switch script itself calls). Re-posting the *same* value still re-drives the ISP (see [HTTP /control API Reference](HTTP-Control-API.md)) — necessary precisely because of the latch quirk above. |
-| `POST /control {"daynight":{"probe":1}}` | Arms one silent IR probe for the next tick, without waiting for the jump trigger, the trend or the heartbeat. A command, not a setting — counted in `accepted`/`rejected` like `record.clip`. Rejected when there is no `daynight.irprobe_cmd` configured or the silent probe has retired itself for the session (see "When the illuminator command doesn't work" above). |
-| `GET /control` `"daynight"` object | Read-only status: `enabled`, `mode` (0 day/1 night), `brightness` (%), `total_gain` (IMP `[24.8]` linear), **`exposure`** (the index the decision actually runs on — plot this one when diagnosing), `ae_luma`, `night_baseline`/`day_trigger` (kept under their old key names, now carrying the proven night reference and the probe bar, `-1` outside night), the configured thresholds, `diagnose_thresholds`, the Idle-Dark state `ir_idle` (`cfg`, `available`, `reason`, `dark`, `watched`, `linger_left_s`, see above), and — always — today's computed `sun_computed_sunrise`/`sun_computed_sunset`. |
+| `POST /control {"daynight":{"probe":1}}` | Arms one look (IR illuminator off 8 s) for the next tick, without waiting for a jump, a colour change or the 45-min timer. A command, not a setting — counted in `accepted`/`rejected` like `record.clip`. Rejected when there is no `daynight.irprobe_cmd` configured or looks were turned off for the session after two hook failures. |
+| `GET /control` `"daynight"` object | Read-only status: `enabled`, `mode` (0 day/1 night), `brightness` (%), `total_gain` (IMP `[24.8]` linear), **`exposure`** (the index the decision actually runs on — plot this one when diagnosing), `ae_luma`, `night_baseline` (the illuminator-lit level at the last look) and `day_trigger` (the bar a look must read below to ask for a check; both always published since v1.10.1), since v1.11.0 `color_trigger` (`on`, `off` = `color_pct` 0 / no `irprobe_cmd` / schedule / disabled, `unavailable` = no AWB statistics in this libimp) and `color_dev_pct` (colour change of the lit picture since the last look in %, `-1` without a reference), the configured keys, the Idle-Dark state `ir_idle` (`cfg`, `available`, `reason`, `dark`, `watched`, `linger_left_s`, see above), and — always — today's computed `sun_computed_sunrise`/`sun_computed_sunset`. |
 | `GET /events?stream=daynight` | Pushes the same status object on connect and then whenever mode flips, brightness moves ≥1%, or gain moves ≥5% relative (or ≥8 absolute near zero) — see [HTTP /control API Reference](HTTP-Control-API.md#event-types). |
 | `GET /control?dn_history=1` | The decision series (gain, exposure index, `ae_luma`, brightness, mode, one sample per 10 s) out of the in-RAM ring `daynight.history_s` sizes — off by default. Unlike the SSE stream this keeps accumulating with no client connected, which is what lets the WebUI tuning graph plot hours nobody was watching. Cursor-paged; see [HTTP /control API Reference](HTTP-Control-API.md#dn_history1). |
 
