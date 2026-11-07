@@ -20,6 +20,12 @@ stub functions report `enabled=0` and fall back to whatever
 > doubling to 45 min; status `color_trigger`, `color_dev_pct`); a look taken
 > while the lit level is still moving sets no reference, the next settled
 > level does; vendor T21 no longer reads `isp_path`.
+> **Since v1.12.0** (dawn): a look whose lit level already sits at the bar
+> (lit × 0.9 ≥ bar) is skipped, the illuminator stays on; a creeping light
+> (no 10 s step of more than 15 %) is judged with the jump bar and a failed
+> check's `k`; near the bar a creep looks once the last dark reading predicts
+> day (`look (near)`); a lamp lit right after a check is not taken as the
+> night reference.
 > Retired: `probe_min_gap_s`, `probe_confirm_s`, `boot_probe`,
 > `diagnose_thresholds`, the IR-ratio verdict, the trend trigger, the night
 > reference ratchet and its vetoes. The sections below that describe probes,
@@ -629,7 +635,7 @@ than kept as dead weight. `daynight.diagnose_thresholds` covers the same
 failure mode today: it names the value to raise `day_gain` above instead of
 trying to raise it automatically.
 
-## Changes in v1.11.2
+## Changes in v1.12.0
 
 * **Looks ask only near day.** Whatever the bar, a look asks for a check only
   when `k × dark` is within 4 × `day_gain`. After a railed check the bar was
@@ -642,6 +648,41 @@ trying to raise it automatically.
   6 h timer.
 * **`heartbeat_max_s` 18 h** (was 12 h): a winter night is longer than 12 h,
   so the guarantee check failed every morning before dawn on every camera.
+* **Looks that cannot find day are skipped.** Without the illuminator the
+  scene reads no brighter, so when the lit level × 0.9 is already at or above
+  the bar the look is skipped: the illuminator stays on, the lit level
+  becomes the reference and the timer starts over. Log (debug):
+  `look (<why>) skipped: lit L, bar B`. Timer and requested looks are never
+  skipped, nor a look that only learns the bar (after a check without a
+  look of its own, such as the boot or guarantee check).
+* **Creep or lamp from a 10 s step.** A lamp steps the lit level by more than
+  15 % from one 10 s sample to the next (within the last minute); otherwise
+  the light creeps (dawn, a fire). A creeping look, also a colour look while
+  the lit level is below the reference (brighter), is judged with the jump
+  bar and, within 1 h of a failed check, with `day_gain / k` of that check.
+  Before, only a creeping jump got the failed check's `k`, and colour looks
+  used `day_gain`.
+* **Near-bar look.** A creep close to the bar moves less than `jump_pct`
+  before the dark reading would beat it. When the last look's dark reading
+  scaled by the lit level now (dark × lit / reference) predicts a dark reading
+  under 0.95 × the bar, a look runs after the usual 20 s hold (`look (near)`).
+  cam-wohn lost 60 min of day to this on 2026-11-07.
+* **No lamp as the reference after a check.** When the night reference is
+  taken from the next settled level after a check (also at boot, and through
+  the look that learns the check's bar) and that level is `jump_pct` brighter
+  than the lit level before the check, it is not adopted: the earlier level
+  stays the reference, so the lamp is a jump and looks.
+* **A near miss waits for the AE.** A check that reads under 1.5 × `day_gain`
+  waits the 10 s day hold before it is called night (the AE is still
+  settling); before, only a day reading waited.
+* **A railed check sets no `k`.** A check with the AE at its limit or above
+  4 × `night_gain` says nothing about `k` and no longer sets the failed
+  check's `k` for the next hour.
+* **Measured**: replay corpus 77 pairs, 0 failed (six new families and
+  profiles from the measured 2026-11-07 dawns of cam-wohn and cam-schuppen);
+  a fleet what-if over 121 mornings: failed morning checks 178 → 94, day on
+  average 5 min later, about half of the morning looks skipped. Background:
+  [Day-Night Design Notes](Day-Night-Design-Notes.md#v1120-dawn).
 
 ## Changes in v1.11.0
 
@@ -654,7 +695,8 @@ trying to raise it automatically.
   day; a sudden light (a lamp: the level moved more than 15 % within the
   minute before the jump) still asks at once when it pulls the dark reading
   below 70 % of the failed one. Measured: a bedroom dawn went from 6 to 3
-  failed checks.
+  failed checks. (v1.12.0 tells creep from lamp by a 10 s step instead, see
+  above.)
 * **A check's "day" must hold.** "Night" is final at once; "day" only once the
   reading has stayed below `day_gain` for 10 s after the settle time. The open
   T40 driver reported the night-side exposure for about 14 s after the switch,
@@ -732,8 +774,9 @@ that changed `hflip`/`vflip`, the HAL makes sure FrameSource channel 0 runs:
   disabled about 2–3 s after the kick instead of right after the 500 ms.
 - **chn0 already running** (a client, the motion pin or a previous kick): no
   edge and no wait.
-- **chn0 kept alive** (`general.fs_keepalive`, the default on open-stack
-  T23/T41): the kick does nothing at all; chn0 has been running since start,
+- **chn0 kept alive** (`general.fs_keepalive`, default `1` on every SoC since
+  v1.12.0; up to v1.11.1 the default auto was on only on open-stack
+  T23/T40/T41): the kick does nothing at all; chn0 has been running since start,
   so the Set latches on the next frames (assumed, not yet measured on that
   stack). The kick only takes (or
   extends) the same 2 s hold, so the channel cannot idle-stop before the Set
@@ -835,9 +878,10 @@ before each shot, and every shot lights the LED once (set e.g. 90 s).
 ### Requirements
 
 * **FrameSource keepalive** (`general.fs_keepalive`; on by default since
-  v1.11.2, `auto` = on only for OpenIMP builds on T23/T40/T41). Without it the AE stops when the last
-  consumer leaves and nothing can be measured while idle. Elsewhere it
-  needs `general.fs_keepalive = 1` and a restart, untested there.
+  v1.12.0, `auto` = on only for OpenIMP builds on T23/T40/T41). Without it the AE stops when the last
+  consumer leaves and nothing can be measured while idle. With `0`, or with
+  auto (also a misspelt value) on other SoCs, it is off; Idle-Dark is
+  untested outside OpenIMP T23/T40/T41.
 * **A switchable illuminator**: `daynight.irprobe_cmd` (default
   `timps-irprobe`) with the verbs `idle` (LED off) and `state` (prints
   `on`/`off`). Firmware must ship the new hook (thingino `ciao` from commit
@@ -929,7 +973,7 @@ use it at all (keepalive).
 | --- | --- | --- |
 | `disabled` | `ir_idle_off = 0` (`cfg` 0), or `daynight.enabled = 0` | turn the switch / automatic switching on |
 | `schedule` | `daynight.mode = schedule` | "Decided by: Light level" (`mode = auto`) |
-| `keepalive` | no FrameSource keepalive on this start (one WARN) | `general.fs_keepalive` (auto on OpenIMP T23/T40/T41; elsewhere `1` + restart, untested) |
+| `keepalive` | no FrameSource keepalive on this start (one WARN) | `general.fs_keepalive = 1` (the default since v1.12.0; check for `0` or a typo, which parses as auto: on only for OpenIMP T23/T40/T41) + restart |
 | `no_illuminator` | `daynight.irprobe_cmd` empty, or the illuminator was retired after two failed switches | set the hook, tick IR 850/940 nm, check the board's IR GPIOs; a restart re-tests |
 | `white_light` | the hook refused `idle` (exit 3): white light is in `daynight.controls` | untick "White light" |
 | `hook` | `idle` exit 1/2 (hook without the verb, nothing switchable) or repeated failures | update the firmware's `timps-irprobe`; switching the key off and on retries |
